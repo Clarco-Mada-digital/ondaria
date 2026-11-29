@@ -8,6 +8,7 @@
 #   ./dev.sh icecast    lance un faux serveur Icecast sur le port 8000 (mot de passe : hackme)
 #   ./dev.sh test       lance les tests
 #   ./dev.sh reset      efface les données de développement
+#   ./dev.sh release 0.2.0   publie une nouvelle version (installateurs Windows, Mac, Linux)
 set -euo pipefail
 cd "$(dirname "$0")"
 DATA=.dev-data
@@ -57,10 +58,33 @@ case "$1" in
   test)
     cargo test "${FEATURES[@]}"
     ;;
+  release)
+    V="${2:-}"
+    if [[ ! "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      echo "Usage : ./dev.sh release 0.2.0   (version actuelle : $(grep -m1 '^version' Cargo.toml | cut -d'"' -f2))"; exit 1
+    fi
+    [[ -z "$(git status --porcelain)" ]] || { echo "✗ Il reste des modifications non commitées : commitez-les d'abord."; exit 1; }
+    [[ "$(git branch --show-current)" == "main" ]] || { echo "✗ Placez-vous sur la branche main."; exit 1; }
+    git rev-parse "v$V" >/dev/null 2>&1 && { echo "✗ La version v$V existe déjà."; exit 1; }
+    git pull --ff-only -q
+    echo "Version actuelle : $(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)  →  nouvelle : $V"
+    echo "Les dernières modifications depuis la version précédente :"
+    git log --oneline "$(git describe --tags --abbrev=0 2>/dev/null || git rev-list --max-parents=0 HEAD)"..HEAD | head -20
+    read -r -p "Publier Ondaria $V ? GitHub va compiler et mettre en ligne les installateurs. [o/N] " r
+    [[ "$r" == o* ]] || { echo "Annulé."; exit 0; }
+    sed -i.bak "0,/^version = \".*\"/s//version = \"$V\"/" Cargo.toml && rm -f Cargo.toml.bak
+    (cd ui && npm version "$V" --no-git-tag-version --allow-same-version >/dev/null)
+    cargo update -p ondaria --offline -q 2>/dev/null || cargo generate-lockfile -q
+    git add Cargo.toml Cargo.lock ui/package.json ui/package-lock.json
+    git commit -q -m "Version $V"
+    git tag -a "v$V" -m "Ondaria $V"
+    git push -q origin main "v$V"
+    echo "✓ Version $V envoyée. Suivi de la compilation : https://github.com/$(git remote get-url origin | sed -E 's#.*github.com[:/](.*)\.git#\1#')/actions"
+    ;;
   reset)
     read -r -p "Effacer $DATA ? [o/N] " r && [[ "$r" == o* ]] && rm -rf "$DATA" && echo "Effacé."
     ;;
   *)
-    sed -n '2,11p' "$0"
+    sed -n '2,12p' "$0"
     ;;
 esac

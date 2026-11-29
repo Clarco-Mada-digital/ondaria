@@ -140,11 +140,13 @@ Sous Linux, pour compiler, il faut `libasound2-dev` (sortie carte son) et `libwe
 
 ## Publier une version
 
+Un push ne publie **rien** : il lance seulement la vérification (compilation et tests sur les trois systèmes). Pour publier une version, quand vous le décidez :
+
 ```sh
-git tag v0.1.0 && git push --tags
+./dev.sh release 0.2.0
 ```
 
-GitHub Actions compile alors pour **Linux** (x86_64 et ARM64 : `.deb` et `.tar.gz`), **Windows** (`.zip`) et **macOS** (Apple Silicon et Intel), puis publie la release.
+La commande vérifie que tout est commité, montre les changements depuis la dernière version et demande confirmation. Elle met ensuite le numéro de version à jour, puis crée et envoie l'étiquette `v0.2.0`. GitHub Actions compile alors pour **Linux** (x86_64 et ARM64 : `.deb` et `.tar.gz`), **Windows** (`.zip`) et **macOS** (Apple Silicon et Intel), puis publie la release.
 
 ## Architecture
 
