@@ -1,0 +1,14 @@
+# Service systemd : Ondaria démarre avec l'ordinateur et redémarre tout seul en cas de problème.
+# Installation : sudo cp ondaria.service /etc/systemd/user/ ; systemctl --user enable --now ondaria
+[Unit]
+Description=Ondaria — automate de diffusion radio
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/ondaria --no-browser
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

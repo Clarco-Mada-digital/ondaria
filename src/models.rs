@@ -1,0 +1,637 @@
+//! Modèles de configuration. Tous les champs ont des valeurs par défaut :
+//! une ancienne sauvegarde reste toujours lisible par une version plus récente.
+
+use serde::{Deserialize, Serialize};
+
+// Noms des collections de documents
+pub const K_SETTINGS: &str = "settings";
+pub const K_FOLDERS: &str = "folders";
+pub const K_CATEGORIES: &str = "categories";
+pub const K_SOURCES: &str = "sources";
+pub const K_CLOCKS: &str = "clocks";
+pub const K_GRID: &str = "grid";
+pub const K_EVENTS: &str = "events";
+pub const K_CAMPAIGNS: &str = "campaigns";
+pub const K_STREAMS: &str = "streams";
+pub const K_CARTWALL: &str = "cartwall";
+
+pub const ALL_KINDS: &[&str] =
+    &[K_SETTINGS, K_FOLDERS, K_CATEGORIES, K_SOURCES, K_CLOCKS, K_GRID, K_EVENTS, K_CAMPAIGNS, K_STREAMS, K_CARTWALL];
+
+// ------------------------------------------------------------------ Réglages
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub station_name: String,
+    pub station_slogan: String,
+    pub station_url: String,
+    pub station_genre: String,
+    pub sample_rate: u32,
+    /// Durée du fondu enchaîné, en secondes.
+    pub crossfade: f32,
+    /// Seuil de détection des silences de début/fin (dBFS).
+    pub silence_threshold_db: f32,
+    /// Normalisation du volume perçu (LUFS cible), None = désactivé.
+    pub loudness_target: Option<f32>,
+    pub master_gain_db: f32,
+    /// Coupure maximale autorisée par la règle de normalisation (dB).
+    pub max_gain_db: f32,
+    pub artist_separation_min: u32,
+    pub title_separation_min: u32,
+    /// Basculement sur la playlist de secours après N secondes de silence.
+    pub dead_air_seconds: u32,
+    pub fallback_category: String,
+    pub default_clock: Option<String>,
+    /// Antenne en marche. Arrêtée : rien ne joue, aucune émission ne se déclenche.
+    pub on_air: bool,
+    pub automation: bool,
+    pub local_output: bool,
+    pub output_device: Option<String>,
+    pub scan_interval_min: u32,
+    pub backup_keep_days: u32,
+    pub remote_refresh_min: u32,
+    pub alerts: Alerts,
+    pub time_announce: TimeAnnounce,
+    pub mic: MicSettings,
+    pub server: ServerSettings,
+    /// Apparence : stockée ici pour suivre l'utilisateur sur tous ses appareils.
+    pub appearance: serde_json::Value,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            station_name: "Ma Radio".into(),
+            station_slogan: String::new(),
+            station_url: String::new(),
+            station_genre: "Variété".into(),
+            sample_rate: 44100,
+            crossfade: 4.0,
+            silence_threshold_db: -45.0,
+            loudness_target: Some(-16.0),
+            master_gain_db: 0.0,
+            max_gain_db: 9.0,
+            artist_separation_min: 45,
+            title_separation_min: 180,
+            dead_air_seconds: 8,
+            fallback_category: String::new(),
+            default_clock: None,
+            on_air: true,
+            automation: true,
+            local_output: true,
+            output_device: None,
+            scan_interval_min: 10,
+            backup_keep_days: 14,
+            remote_refresh_min: 60,
+            alerts: Alerts::default(),
+            time_announce: TimeAnnounce::default(),
+            mic: MicSettings::default(),
+            server: ServerSettings::default(),
+            appearance: serde_json::json!({}),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Alerts {
+    pub telegram_bot_token: String,
+    pub telegram_chat_id: String,
+    pub webhook_url: String,
+    pub on_stream_down: bool,
+    pub on_dead_air: bool,
+    pub on_missing_show: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnounceMode {
+    /// Entre deux titres si une fin de titre tombe près de l'heure, sinon sur la musique.
+    #[default]
+    Between,
+    /// Pile à l'heure, par-dessus la musique (qui baisse).
+    Overlay,
+}
+
+/// Annonce de l'heure (« Ma Radio, il est 14 heures »).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct TimeAnnounce {
+    pub enabled: bool,
+    /// Minutes d'annonce : [0] = heure pile, [0, 30] = toutes les demi-heures…
+    pub minutes: Vec<u8>,
+    /// Heures concernées (vide = toutes).
+    pub hours: Vec<u8>,
+    /// Jours concernés, 0 = lundi (vide = tous).
+    pub days: Vec<u8>,
+    pub mode: AnnounceMode,
+    /// Écart toléré (s) pour placer l'annonce entre deux titres.
+    pub window_s: u32,
+    /// Baisse de la musique pendant une annonce par-dessus (dB).
+    pub duck_db: f32,
+    /// Jingle joué juste avant (mode « entre deux titres »).
+    pub jingle_before: String,
+    /// Texte dit par la voix de synthèse.
+    pub voice_text: String,
+    /// Utiliser la voix de synthèse quand aucun fichier personnel n'existe.
+    pub use_voice: bool,
+    /// Dossier de fichiers personnels (14h.mp3, 14h30.mp3, 1430.mp3…).
+    pub folder: String,
+    /// Fichier précis par horaire « HH:MM ».
+    pub custom: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for TimeAnnounce {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            minutes: vec![0],
+            hours: vec![],
+            days: vec![],
+            mode: AnnounceMode::Between,
+            window_s: 30,
+            duck_db: -12.0,
+            jingle_before: String::new(),
+            voice_text: "{station}, il est {heure}.".into(),
+            use_voice: true,
+            folder: String::new(),
+            custom: Default::default(),
+        }
+    }
+}
+
+/// Micro de l'animateur.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct MicSettings {
+    pub device: Option<String>,
+    /// Gain du micro (dB).
+    pub gain_db: f32,
+    /// Baisse de la musique micro ouvert (dB).
+    pub duck_db: f32,
+    /// Durée du fondu d'ouverture/fermeture (s).
+    pub fade_s: f32,
+}
+
+impl Default for MicSettings {
+    fn default() -> Self {
+        Self { device: None, gain_db: 0.0, duck_db: -15.0, fade_s: 0.4 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct ServerSettings {
+    pub port: u16,
+    /// Écoute sur toutes les interfaces (accès depuis le réseau / Internet).
+    pub listen_all: bool,
+    /// Adresse publique (tunnel, nom de domaine…) utilisée dans les liens partagés.
+    pub public_url: String,
+    /// Sur l'ordinateur de la radio lui-même, l'interface s'ouvre sans jeton.
+    pub trust_local: bool,
+    /// Écoute intégrée (/ecoute.mp3) ouverte à tous, sans jeton.
+    pub public_listen: bool,
+}
+
+impl Default for ServerSettings {
+    fn default() -> Self {
+        Self { port: 7380, listen_all: true, public_url: String::new(), trust_local: true, public_listen: true }
+    }
+}
+
+// ------------------------------------------------------------------ Bibliothèque
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Folder {
+    pub id: String,
+    pub path: String,
+    pub category: String,
+    pub recursive: bool,
+    pub enabled: bool,
+}
+
+impl Default for Folder {
+    fn default() -> Self {
+        Self { id: String::new(), path: String::new(), category: "Musique".into(), recursive: true, enabled: true }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    #[default]
+    Music,
+    Jingle,
+    Spot,
+    Show,
+    Voice,
+    Other,
+}
+
+impl ItemKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ItemKind::Music => "music",
+            ItemKind::Jingle => "jingle",
+            ItemKind::Spot => "spot",
+            ItemKind::Show => "show",
+            ItemKind::Voice => "voice",
+            ItemKind::Other => "other",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Category {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub kind: ItemKind,
+}
+
+// ------------------------------------------------------------------ Sources (dossiers à règles)
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PickMode {
+    /// La date de diffusion est dans le nom du fichier.
+    #[default]
+    Date,
+    /// Numéro d'épisode : 1, 2, 3… (position mémorisée).
+    Sequence,
+    /// Aléatoire sans répétition jusqu'à épuisement du dossier.
+    Random,
+    Newest,
+    Oldest,
+    Alphabetical,
+    /// Toujours le même fichier (choisi, ou le premier du dossier).
+    Fixed,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Advance {
+    /// Un nouveau fichier à chaque diffusion.
+    #[default]
+    EachPlay,
+    /// Le même fichier toute la journée, le suivant le lendemain.
+    Daily,
+    /// Le même fichier pendant N diffusions, puis le suivant.
+    EveryN,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingPolicy {
+    /// Ne rien diffuser : la grille continue normalement.
+    #[default]
+    Skip,
+    /// Diffuser le fichier le plus récent du dossier.
+    Newest,
+    /// Un fichier au hasard du dossier.
+    Random,
+    /// Un fichier de remplacement précis.
+    Fallback,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceOrigin {
+    #[default]
+    Folder,
+    /// Fichier(s) distant(s) : téléchargés à l'avance, diffusés depuis le disque.
+    Urls,
+    /// Flux RSS de podcast : les épisodes sont téléchargés automatiquement.
+    Rss,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Source {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub origin: SourceOrigin,
+    pub folder: String,
+    pub urls: Vec<String>,
+    pub rss_url: String,
+    pub rss_keep: u32,
+    pub recursive: bool,
+    pub mode: PickMode,
+    /// Formats de date (ex. « AAAA-MM-JJ »). Vide = détection automatique.
+    pub date_patterns: Vec<String>,
+    /// Décalage en jours (ex. -1 : rediffusion de la veille).
+    pub date_offset: i32,
+    pub missing: MissingPolicy,
+    pub fallback_path: String,
+    pub sequence_loop: bool,
+    pub kind: ItemKind,
+    /// Nombre de fichiers différents à enchaîner à chaque déclenchement.
+    pub count: u32,
+    /// Quand passer au fichier suivant (numéro, hasard, récent…).
+    pub advance: Advance,
+    pub advance_every: u32,
+    /// Jouer chaque fichier N fois d'affilée.
+    pub repeat_each: u32,
+    /// Hasard : ne rien répéter avant d'avoir tout diffusé.
+    pub random_no_repeat: bool,
+    /// Mode « Toujours le même » : le fichier choisi (vide = premier du dossier).
+    pub fixed_file: String,
+}
+
+impl Default for Source {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: "Nouvelle source".into(),
+            color: "#e8a33d".into(),
+            origin: SourceOrigin::Folder,
+            folder: String::new(),
+            urls: vec![],
+            rss_url: String::new(),
+            rss_keep: 5,
+            recursive: false,
+            mode: PickMode::Date,
+            date_patterns: vec![],
+            date_offset: 0,
+            missing: MissingPolicy::Skip,
+            fallback_path: String::new(),
+            sequence_loop: true,
+            kind: ItemKind::Show,
+            count: 1,
+            advance: Advance::EachPlay,
+            advance_every: 3,
+            repeat_each: 1,
+            random_no_repeat: true,
+            fixed_file: String::new(),
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Horloges & grille
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClockItem {
+    /// Un titre pris dans une catégorie, selon les règles de rotation.
+    Category { category: String, #[serde(default = "one")] count: u32 },
+    /// Le résultat d'une source à règles (émission, chronique…).
+    Source { source: String },
+    /// Un fichier précis.
+    File { path: String },
+    /// Un écran publicitaire : spots des campagnes actives.
+    SpotBreak {
+        #[serde(default)]
+        intro: String,
+        #[serde(default)]
+        outro: String,
+        #[serde(default = "three")]
+        max_spots: u32,
+    },
+}
+
+fn one() -> u32 {
+    1
+}
+fn three() -> u32 {
+    3
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Clock {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub items: Vec<ClockItem>,
+}
+
+/// Une plage de la grille hebdomadaire : de `start` à `end` (minutes), tel jour → telle horloge.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct GridBlock {
+    pub id: String,
+    /// 0 = lundi … 6 = dimanche
+    pub day: u8,
+    pub start: u32,
+    pub end: u32,
+    pub clock: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StartMode {
+    /// À l'heure pile : fondu sur ce qui joue.
+    #[default]
+    Hard,
+    /// Dès la fin du titre en cours.
+    Soft,
+    /// Ajouté à la file d'attente.
+    Queue,
+}
+
+/// Une émission/événement programmé(e) à heure fixe.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Event {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub color: String,
+    /// Jours de la semaine (0 = lundi). Vide = tous les jours.
+    pub days: Vec<u8>,
+    /// Dates précises (AAAA-MM-JJ), en plus des jours.
+    pub dates: Vec<String>,
+    /// Période de validité.
+    pub from: Option<String>,
+    pub until: Option<String>,
+    /// Heures de déclenchement « HH:MM ».
+    pub times: Vec<String>,
+    pub start: StartMode,
+    pub action: EventAction,
+    /// Jingle d'habillage avant/après.
+    pub intro: String,
+    pub outro: String,
+}
+
+impl Default for Event {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: "Nouvelle émission".into(),
+            enabled: true,
+            color: "#e8a33d".into(),
+            days: vec![],
+            dates: vec![],
+            from: None,
+            until: None,
+            times: vec!["18:00".into()],
+            start: StartMode::Hard,
+            action: EventAction::Source { source: String::new() },
+            intro: String::new(),
+            outro: String::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EventAction {
+    Source { source: String },
+    File { path: String },
+    Category { category: String, #[serde(default = "one")] count: u32 },
+    SpotBreak,
+    /// Change l'horloge active jusqu'à la prochaine plage.
+    Clock { clock: String },
+    StopAutomation,
+    StartAutomation,
+}
+
+// ------------------------------------------------------------------ Publicité
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Campaign {
+    pub id: String,
+    pub name: String,
+    pub advertiser: String,
+    pub enabled: bool,
+    pub from: String,
+    pub until: String,
+    /// Fichiers des spots (alternés).
+    pub files: Vec<String>,
+    pub max_per_day: u32,
+    /// Heures autorisées (0-23). Vide = toute la journée.
+    pub hours: Vec<u8>,
+    pub days: Vec<u8>,
+    /// Priorité (plus haut = passe en premier dans l'écran).
+    pub priority: i32,
+}
+
+impl Default for Campaign {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: "Nouvelle campagne".into(),
+            advertiser: String::new(),
+            enabled: true,
+            from: String::new(),
+            until: String::new(),
+            files: vec![],
+            max_per_day: 6,
+            hours: vec![],
+            days: vec![],
+            priority: 0,
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Diffusion
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    /// Icecast 2.4+ (HTTP PUT)
+    #[default]
+    Icecast2,
+    /// Icecast 2.0–2.3 (méthode SOURCE)
+    IcecastLegacy,
+    /// Icecast 1.x / x-audiocast
+    Icecast1,
+    /// Shoutcast v1 (mot de passe seul)
+    Shoutcast1,
+    /// Shoutcast v2 / DNAS 2 (mot de passe + identifiant de flux)
+    Shoutcast2,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Codec {
+    #[default]
+    Mp3,
+    Vorbis,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct StreamOutput {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub protocol: Protocol,
+    pub host: String,
+    pub port: u16,
+    pub mount: String,
+    pub user: String,
+    pub password: String,
+    pub stream_id: u32,
+    pub codec: Codec,
+    pub bitrate: u32,
+    pub sample_rate: u32,
+    pub channels: u8,
+    /// Qualité de l'encodeur MP3 (0 = meilleur, 9 = plus rapide).
+    pub quality: u8,
+    pub public: bool,
+    pub name_override: String,
+    pub description: String,
+    pub genre: String,
+    pub url: String,
+    pub send_metadata: bool,
+    /// Modèle du titre envoyé aux auditeurs.
+    pub metadata_template: String,
+    pub reconnect_delay: u32,
+}
+
+impl Default for StreamOutput {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: "Serveur principal".into(),
+            enabled: true,
+            protocol: Protocol::Icecast2,
+            host: String::new(),
+            port: 8000,
+            mount: "/live".into(),
+            user: "source".into(),
+            password: String::new(),
+            stream_id: 1,
+            codec: Codec::Mp3,
+            bitrate: 128,
+            sample_rate: 44100,
+            channels: 2,
+            quality: 2,
+            public: false,
+            name_override: String::new(),
+            description: String::new(),
+            genre: String::new(),
+            url: String::new(),
+            send_metadata: true,
+            metadata_template: "{artist} - {title}".into(),
+            reconnect_delay: 3,
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Cartwall
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct CartPage {
+    pub id: String,
+    pub name: String,
+    pub carts: Vec<Cart>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Cart {
+    pub label: String,
+    pub path: String,
+    pub color: String,
+    pub key: String,
+    /// Baisse la musique pendant la lecture (dB, 0 = non).
+    pub duck_db: f32,
+}

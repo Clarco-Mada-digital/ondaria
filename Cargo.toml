@@ -1,0 +1,67 @@
+[package]
+name = "ondaria"
+version = "0.1.0"
+edition = "2021"
+description = "Ondaria — automate de diffusion radio, léger, fiable et pilotable à distance"
+license = "MIT"
+rust-version = "1.80"
+
+[features]
+default = ["sortie-locale", "bureau"]
+# Fenêtre d'application native (WebView du système : WebKitGTK, WebView2, WKWebView).
+bureau = ["dep:wry", "dep:tao"]
+# Sortie audio sur la carte son (moniteur / émetteur FM). Nécessite libasound2-dev sous Linux.
+sortie-locale = ["dep:cpal"]
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["ws", "multipart"] }
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "5"
+ebur128 = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.2"
+mime_guess = "2"
+mp3lame-encoder = "0.2"
+parking_lot = "0.12"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+symphonia = { version = "0.5", features = ["all", "opt-simd"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = "2"
+vorbis_rs = "0.5"
+cpal = { version = "0.15", optional = true }
+wry = { version = "0.58", optional = true }
+tao = { version = "0.38", optional = true }
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+[package.metadata.deb]
+maintainer = "Ondaria"
+section = "sound"
+extended-description = "Automate de diffusion radio : programmation par grille, émissions par date/numéro/hasard, pubs, jingles, diffusion Icecast/Shoutcast, pilotage à distance."
+depends = "$auto"
+assets = [
+  ["target/release/ondaria", "usr/bin/", "755"],
+  ["packaging/ondaria.desktop", "usr/share/applications/", "644"],
+  ["ui/public/icon.svg", "usr/share/icons/hicolor/scalable/apps/ondaria.svg", "644"],
+  ["packaging/ondaria.service", "usr/lib/systemd/user/", "644"],
+]

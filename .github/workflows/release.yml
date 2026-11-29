@@ -1,0 +1,104 @@
+name: Release
+
+# Pousser une étiquette « v1.2.3 » construit Ondaria pour tous les systèmes
+# et publie une release GitHub avec les fichiers à télécharger.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - working-directory: ui
+        run: npm ci && npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+
+  build:
+    needs: ui
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, name: linux-x86_64 }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, name: linux-arm64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x86_64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: macos-apple-silicon }
+          - { os: macos-latest, target: x86_64-apple-darwin, name: macos-intel }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Paquet (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb --no-build --target ${{ matrix.target }} -o ondaria-${{ github.ref_name }}-${{ matrix.name }}.deb
+          mkdir -p pkg/ondaria
+          cp target/${{ matrix.target }}/release/ondaria pkg/ondaria/
+          cp README.md packaging/ondaria.service packaging/ondaria.desktop pkg/ondaria/
+          tar -C pkg -czf ondaria-${{ github.ref_name }}-${{ matrix.name }}.tar.gz ondaria
+
+      - name: Paquet (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p pkg/ondaria
+          cp target/${{ matrix.target }}/release/ondaria pkg/ondaria/
+          cp README.md pkg/ondaria/
+          tar -C pkg -czf ondaria-${{ github.ref_name }}-${{ matrix.name }}.tar.gz ondaria
+
+      - name: Paquet (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg/ondaria | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/ondaria.exe pkg/ondaria/
+          Copy-Item README.md pkg/ondaria/
+          New-Item pkg/ondaria/ondaria.portable.exemple -ItemType File | Out-Null
+          Compress-Archive -Path pkg/ondaria -DestinationPath ondaria-${{ github.ref_name }}-${{ matrix.name }}.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ondaria-${{ matrix.name }}
+          path: |
+            ondaria-*.tar.gz
+            ondaria-*.zip
+            ondaria-*.deb
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: out/*
+          generate_release_notes: true

@@ -1,0 +1,207 @@
+<script>
+  import { onMount } from 'svelte';
+  import { docs, get, act } from '../../lib/api.svelte.js';
+  import { DAYS, PALETTE, basename, clone } from '../../lib/util.js';
+  import Icon from '../../components/Icon.svelte';
+  import FilePicker from '../../components/FilePicker.svelte';
+
+  let events = $state([]);
+  let sources = $state([]);
+  let clocks = $state([]);
+  let cats = $state([]);
+  let sel = $state(null);
+  let newTime = $state('');
+  let newDate = $state('');
+  let picking = $state(null); // 'file' | 'intro' | 'outro'
+  let dirty = $state(false);
+
+  const ACTIONS = [
+    { id: 'source', label: 'Diffuser une source', hint: 'Le fichier est choisi par la règle de la source (date, numéro, hasard…)' },
+    { id: 'file', label: 'Diffuser un fichier précis' },
+    { id: 'category', label: 'Titres d’une catégorie' },
+    { id: 'spot_break', label: 'Écran publicitaire' },
+    { id: 'clock', label: 'Changer d’horloge (1 h)' },
+    { id: 'stop_automation', label: 'Mettre l’automate en pause' },
+    { id: 'start_automation', label: 'Relancer l’automate' },
+  ];
+  const STARTS = [
+    { id: 'hard', label: 'À l’heure pile', hint: 'fondu sur ce qui joue' },
+    { id: 'soft', label: 'Après le titre en cours', hint: 'aucune coupure' },
+    { id: 'queue', label: 'À la suite de la file', hint: 'quand son tour vient' },
+  ];
+
+  async function load() {
+    [events, sources, clocks, cats] = await Promise.all([docs.list('events'), docs.list('sources'), docs.list('clocks'), docs.list('categories')]);
+  }
+  onMount(load);
+
+  function create() {
+    sel = { name: 'Nouvelle émission', enabled: true, color: PALETTE[events.length % PALETTE.length], days: [], dates: [], from: null, until: null, times: ['18:00'], start: 'hard', action: { type: 'source', source: sources[0]?.id || '' }, intro: '', outro: '' };
+    dirty = true;
+  }
+  function select(e) {
+    sel = clone(e);
+    dirty = false;
+  }
+  async function save() {
+    const saved = await act(() => docs.save('events', sel), 'Émission enregistrée');
+    sel = saved;
+    dirty = false;
+    load();
+  }
+  async function remove() {
+    if (!confirm(`Supprimer « ${sel.name} » ? (restaurable depuis l'historique)`)) return;
+    await act(() => docs.remove('events', sel.id));
+    sel = null;
+    load();
+  }
+  function setAction(type) {
+    const a = { type };
+    if (type === 'source') a.source = sources[0]?.id || '';
+    if (type === 'file') a.path = '';
+    if (type === 'category') { a.category = cats[0]?.name || ''; a.count = 1; }
+    if (type === 'clock') a.clock = clocks[0]?.id || '';
+    sel.action = a;
+    dirty = true;
+  }
+  function toggleDay(d) {
+    sel.days = sel.days.includes(d) ? sel.days.filter((x) => x !== d) : [...sel.days, d].sort();
+    dirty = true;
+  }
+  function addTime() {
+    if (newTime && !sel.times.includes(newTime)) sel.times = [...sel.times, newTime].sort();
+    newTime = '';
+    dirty = true;
+  }
+  function addDate() {
+    if (newDate && !sel.dates.includes(newDate)) sel.dates = [...sel.dates, newDate].sort();
+    newDate = '';
+    dirty = true;
+  }
+  const daysText = (e) => (e.days.length === 0 && e.dates.length === 0 ? 'tous les jours' : e.days.length === 7 ? 'tous les jours' : [e.days.map((d) => DAYS[d]).join(' '), e.dates.length ? `${e.dates.length} date(s)` : ''].filter(Boolean).join(' · '));
+  const actionText = (e) => {
+    const a = e.action;
+    if (a.type === 'source') return '↳ ' + (sources.find((s) => s.id === a.source)?.name || 'source ?');
+    if (a.type === 'file') return '↳ ' + basename(a.path);
+    if (a.type === 'category') return `↳ ${a.count}× ${a.category}`;
+    return '↳ ' + ACTIONS.find((x) => x.id === a.type)?.label;
+  };
+</script>
+
+<div class="split">
+  <div class="col">
+    <button class="primary" onclick={create}><Icon name="plus" size={15} /> Nouvelle émission</button>
+    <div class="card-list">
+      {#each events as e (e.id)}
+        <button class="item-card" class:sel={sel?.id === e.id} onclick={() => select(e)} style="opacity:{e.enabled ? 1 : .5}">
+          <span class="swatch" style="background:{e.color}"></span>
+          <span class="grow" style="min-width:0">
+            <b class="ellipsis" style="display:block">{e.name}</b>
+            <span class="small muted mono">{e.times.join(' · ')}</span> <span class="tiny muted">{daysText(e)}</span>
+            <span class="tiny muted ellipsis" style="display:block">{actionText(e)}</span>
+          </span>
+        </button>
+      {:else}
+        <div class="empty small">Aucune émission programmée.<br />Ex. : « Le Journal » tous les jours à 7h, 12h et 19h, depuis un dossier où le fichier du jour porte la date dans son nom.</div>
+      {/each}
+    </div>
+  </div>
+
+  {#if sel}
+    <div class="panel col editor">
+      <div class="row">
+        <input class="title-input grow" bind:value={sel.name} oninput={() => (dirty = true)} />
+        <input type="color" bind:value={sel.color} oninput={() => (dirty = true)} />
+        <label class="check"><input type="checkbox" bind:checked={sel.enabled} onchange={() => (dirty = true)} /> Active</label>
+      </div>
+
+      <div class="label">Quand</div>
+      <div class="field"><span>Heures de diffusion</span>
+        <div class="row wrap" style="gap:6px">
+          {#each sel.times as t}<span class="chip accent mono">{t}<button class="ghost icon" style="padding:0 2px" onclick={() => { sel.times = sel.times.filter((x) => x !== t); dirty = true; }}>✕</button></span>{/each}
+          <input type="time" bind:value={newTime} style="width:120px" />
+          <button onclick={addTime} disabled={!newTime}><Icon name="plus" size={14} /> Ajouter</button>
+        </div>
+      </div>
+      <div class="field"><span>Jours <small>(aucun = tous les jours)</small></span>
+        <div class="row wrap" style="gap:6px">
+          {#each DAYS as dn, d}<button class="chip" class:on={sel.days.includes(d)} onclick={() => toggleDay(d)}>{dn}</button>{/each}
+          <button class="chip" onclick={() => { sel.days = [0, 1, 2, 3, 4]; dirty = true; }}>Lun→Ven</button>
+          <button class="chip" onclick={() => { sel.days = [5, 6]; dirty = true; }}>Week-end</button>
+        </div>
+      </div>
+      <details>
+        <summary class="small muted">Dates précises et période de validité</summary>
+        <div class="col" style="margin-top:10px">
+          <div class="row wrap" style="gap:6px">
+            {#each sel.dates as d}<span class="chip mono">{d}<button class="ghost icon" style="padding:0 2px" onclick={() => { sel.dates = sel.dates.filter((x) => x !== d); dirty = true; }}>✕</button></span>{/each}
+            <input type="date" bind:value={newDate} /><button onclick={addDate} disabled={!newDate}>Ajouter une date</button>
+          </div>
+          <small class="muted">Avec des dates et aucun jour coché, l'émission ne passe qu'à ces dates.</small>
+          <div class="row">
+            <label class="field grow"><span>Du</span><input type="date" bind:value={sel.from} onchange={() => (dirty = true)} /></label>
+            <label class="field grow"><span>Au</span><input type="date" bind:value={sel.until} onchange={() => (dirty = true)} /></label>
+          </div>
+        </div>
+      </details>
+
+      <div class="label">Démarrage</div>
+      <div class="opts">
+        {#each STARTS as s}
+          <button class="opt" class:on={sel.start === s.id} onclick={() => { sel.start = s.id; dirty = true; }}><b>{s.label}</b><span class="tiny muted">{s.hint}</span></button>
+        {/each}
+      </div>
+
+      <div class="label">Quoi</div>
+      <select value={sel.action.type} onchange={(e) => setAction(e.currentTarget.value)}>
+        {#each ACTIONS as a}<option value={a.id}>{a.label}</option>{/each}
+      </select>
+      {#if sel.action.type === 'source'}
+        <select bind:value={sel.action.source} onchange={() => (dirty = true)}>
+          {#each sources as s}<option value={s.id}>{s.name}</option>{/each}
+        </select>
+        {#if !sources.length}<small class="chip warn">Créez une source dans l'onglet « Sources »</small>{/if}
+      {:else if sel.action.type === 'file'}
+        <div class="row"><input class="grow mono small" value={sel.action.path} readonly /><button onclick={() => (picking = 'file')}>Choisir</button></div>
+      {:else if sel.action.type === 'category'}
+        <div class="row">
+          <select class="grow" bind:value={sel.action.category} onchange={() => (dirty = true)}>{#each cats as c}<option value={c.name}>{c.name}</option>{/each}</select>
+          <input type="number" min="1" max="50" bind:value={sel.action.count} style="width:80px" oninput={() => (dirty = true)} /> titre(s)
+        </div>
+      {:else if sel.action.type === 'clock'}
+        <select bind:value={sel.action.clock} onchange={() => (dirty = true)}>{#each clocks as c}<option value={c.id}>{c.name}</option>{/each}</select>
+      {/if}
+
+      <div class="label">Habillage</div>
+      <div class="grid2">
+        <div class="field"><span>Jingle d'ouverture</span>
+          <div class="row"><input class="grow small" value={basename(sel.intro)} readonly placeholder="aucun" /><button onclick={() => (picking = 'intro')}>…</button>{#if sel.intro}<button class="ghost" onclick={() => { sel.intro = ''; dirty = true; }}>✕</button>{/if}</div>
+        </div>
+        <div class="field"><span>Jingle de fermeture</span>
+          <div class="row"><input class="grow small" value={basename(sel.outro)} readonly placeholder="aucun" /><button onclick={() => (picking = 'outro')}>…</button>{#if sel.outro}<button class="ghost" onclick={() => { sel.outro = ''; dirty = true; }}>✕</button>{/if}</div>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:8px">
+        {#if sel.id}<button class="danger" onclick={remove}><Icon name="trash" size={14} /> Supprimer</button>{/if}
+        {#if dirty}<span class="chip warn right">Modifications non enregistrées</span>{/if}
+        <button class="primary" class:right={!dirty} onclick={save}><Icon name="check" size={15} /> Enregistrer</button>
+      </div>
+    </div>
+  {:else}
+    <div class="empty">Sélectionnez ou créez une émission</div>
+  {/if}
+</div>
+
+{#if picking}
+  <FilePicker onclose={() => (picking = null)} onpick={(p) => { if (picking === 'file') sel.action.path = p; else sel[picking] = p; picking = null; dirty = true; }} />
+{/if}
+
+<style>
+  .editor { gap: 10px; }
+  .title-input { font-size: 1.2rem; font-weight: 700; background: transparent; border-color: transparent; }
+  .title-input:hover, .title-input:focus { border-color: var(--line); }
+  .opts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .opt { flex-direction: column; align-items: flex-start; gap: 2px; white-space: normal; text-align: left; padding: 10px; }
+  .opt.on { border-color: var(--accent); background: rgba(var(--accent-rgb), .1); }
+</style>
