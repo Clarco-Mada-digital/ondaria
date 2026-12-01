@@ -74,10 +74,15 @@ pub struct Planner {
     fired: HashSet<String>,
     fired_day: Option<NaiveDate>,
     last_backup_check: Option<NaiveDateTime>,
+    last_studio_day: Option<NaiveDate>,
     last_forecast_alert: Option<NaiveDate>,
     dead_air_handled: bool,
     /// Dernier moment où l'antenne était arrêtée (le silence voulu n'est pas un « blanc »)
     off_at: Option<NaiveDateTime>,
+    /// Coupure d'antenne différée, le temps de jouer le jingle de fermeture.
+    stop_after: Option<NaiveDateTime>,
+    /// Éteindre l'ordinateur après cette coupure différée.
+    shutdown_after: bool,
 }
 
 impl Planner {
@@ -91,9 +96,12 @@ impl Planner {
             fired: HashSet::new(),
             fired_day: None,
             last_backup_check: None,
+            last_studio_day: None,
             last_forecast_alert: None,
             dead_air_handled: false,
             off_at: None,
+            stop_after: None,
+            shutdown_after: false,
         }
     }
 
@@ -113,11 +121,25 @@ impl Planner {
     }
 
     fn tick(&mut self) -> anyhow::Result<()> {
-        let s = self.app.settings();
         let now = Local::now().naive_local();
+        // Coupure d'antenne différée : on laisse le jingle de fermeture se terminer.
+        if let Some(at) = self.stop_after {
+            if now >= at {
+                self.stop_after = None;
+                self.app.set_on_air(false, "Automatisation · fermeture");
+                self.app.alert("⏹️ Antenne coupée · jingle de fermeture terminé".into(), false);
+                if self.shutdown_after {
+                    self.shutdown_after = false;
+                    crate::power::schedule_shutdown(self.app.clone());
+                }
+            }
+        }
+        let s = self.app.settings();
         if !s.on_air {
             self.off_at = Some(now);
-            // Antenne arrêtée : on garde seulement l'entretien (sauvegardes, vérifications)
+            // Antenne arrêtée : rien ne joue, mais les automatisations d'ouverture
+            // (et l'entretien) continuent de tourner.
+            self.fire_events(&s, now);
             self.housekeeping(&s, now);
             return Ok(());
         }
@@ -158,6 +180,10 @@ impl Planner {
         self.load_fired(today);
         let events: Vec<Event> = self.app.db.doc_list_typed(K_EVENTS);
         for ev in events.iter().filter(|e| e.enabled && occurs_on(e, today)) {
+            // Antenne coupée : seule l'ouverture planifiée peut se déclencher.
+            if !s.on_air && !matches!(ev.action, EventAction::StationOn) {
+                continue;
+            }
             for t in &ev.times {
                 let Ok(tm) = NaiveTime::parse_from_str(t.trim(), "%H:%M") else { continue };
                 let at = today.and_time(tm);
@@ -222,6 +248,42 @@ impl Planner {
             }
             EventAction::StartAutomation => {
                 self.app.update_settings(|st| st.automation = true);
+                return;
+            }
+            EventAction::StationOn => {
+                self.stop_after = None;
+                self.shutdown_after = false;
+                crate::power::cancel_shutdown(&self.app);
+                self.app.set_on_air(true, &origin);
+                self.app.alert(format!("📻 Antenne en marche · {}", ev.name), false);
+                // Jingle d'ouverture, puis l'automate prend le relais.
+                if !ev.intro.is_empty() {
+                    if let Some(mut it) = item_from_path(&self.app, &ev.intro, ItemKind::Jingle, &origin, s) {
+                        it.color = ev.color.clone();
+                        self.app.engine.send(Cmd::PlayNow { items: vec![it], fade: 0.4 });
+                    }
+                }
+                return;
+            }
+            EventAction::StationOff { shutdown } => {
+                // Jingle de fermeture : la coupure attend sa fin.
+                if !ev.outro.is_empty() {
+                    if let Some(mut it) = item_from_path(&self.app, &ev.outro, ItemKind::Jingle, &origin, s) {
+                        it.color = ev.color.clone();
+                        let wait = if it.length() > 0.5 { it.length() + 0.8 } else { 4.0 };
+                        self.app.engine.send(Cmd::PlayNow { items: vec![it], fade: 0.4 });
+                        self.stop_after = Some(now + chrono::Duration::milliseconds((wait * 1000.0) as i64));
+                        self.shutdown_after = *shutdown;
+                        self.app.alert(format!("⏹️ Fermeture · jingle de fermeture puis coupure · {}", ev.name), false);
+                        return;
+                    }
+                }
+                self.app.set_on_air(false, &origin);
+                self.app.alert(format!("⏹️ Antenne coupée · {}", ev.name), false);
+                // Extinction après un compte à rebours annulable.
+                if *shutdown {
+                    crate::power::schedule_shutdown(self.app.clone());
+                }
                 return;
             }
         }
@@ -594,6 +656,12 @@ impl Planner {
         }
         self.last_backup_check = Some(now);
         self.app.daily_backup(s.backup_keep_days);
+        // Studio : créations « du jour » (date dans le texte), en tâche de fond
+        if self.last_studio_day != Some(now.date()) {
+            self.last_studio_day = Some(now.date());
+            let a = self.app.clone();
+            std::thread::spawn(move || crate::studio::daily(&a));
+        }
         if now.hour() >= 18 && self.last_forecast_alert != Some(now.date()) && s.alerts.on_missing_show {
             self.last_forecast_alert = Some(now.date());
             let problems: Vec<String> = forecast(&self.app, 2)
@@ -644,16 +712,25 @@ pub struct ForecastEntry {
 /// Simulation des N prochains jours : ce qui passera, et ce qui manque.
 pub fn forecast(app: &App, days: u32) -> Vec<ForecastEntry> {
     let events: Vec<Event> = app.db.doc_list_typed(K_EVENTS);
-    let today = Local::now().date_naive();
+    let now = Local::now().naive_local();
+    let today = now.date();
+    let hm = now.format("%H:%M").to_string();
+    // Mémoire de simulation : les épisodes avancent d'une diffusion à l'autre,
+    // comme à l'antenne, sans rien changer à la vraie position.
+    let sim = rules::Sim::new(&app.db);
     let mut out = vec![];
     for k in 0..days.max(1) {
         let d = today + chrono::Duration::days(k as i64);
-        for ev in events.iter().filter(|e| e.enabled && occurs_on(e, d)) {
-            for t in &ev.times {
+        let mut slots: Vec<(&String, &Event)> =
+            events.iter().filter(|e| e.enabled && occurs_on(e, d)).flat_map(|e| e.times.iter().map(move |t| (t, e))).collect();
+        slots.sort_by(|a, b| a.0.cmp(b.0));
+        for (t, ev) in slots {
+            {
                 let (ok, reason, files) = match &ev.action {
                     EventAction::Source { source } => match app.db.doc_get_typed::<Source>(K_SOURCES, source) {
                         Some(src) => {
-                            let r = rules::resolve(&app.db, &app.data_dir, &src, d, false);
+                            let past = d == today && t.as_str() < hm.as_str();
+                            let r = rules::resolve(&sim, &app.data_dir, &src, d, !past);
                             (r.ok, r.reason, r.files)
                         }
                         None => (false, "source supprimée ou introuvable".into(), vec![]),
@@ -667,6 +744,16 @@ pub fn forecast(app: &App, days: u32) -> Vec<ForecastEntry> {
                     EventAction::Clock { .. } => (true, "changement d'horloge".into(), vec![]),
                     EventAction::StopAutomation => (true, "arrêt de l'automate".into(), vec![]),
                     EventAction::StartAutomation => (true, "reprise de l'automate".into(), vec![]),
+                    EventAction::StationOn => (true, "ouverture de l'antenne".into(), vec![]),
+                    EventAction::StationOff { shutdown } => (
+                        true,
+                        if *shutdown {
+                            "fermeture de l'antenne puis extinction de l'ordinateur".into()
+                        } else {
+                            "fermeture de l'antenne".into()
+                        },
+                        vec![],
+                    ),
                 };
                 out.push(ForecastEntry {
                     date: d.to_string(),

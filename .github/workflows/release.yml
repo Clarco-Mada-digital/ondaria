@@ -53,52 +53,85 @@ jobs:
           key: ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Paquet (Linux)
+      # Tous les paquets sont fabriqués par packaging/pack.sh, le même script
+      # qu'en local : la CI ne fait qu'ajouter les outils manquants.
+      - name: Paquets (Linux)
         if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          cargo install cargo-deb --locked
-          cargo deb --no-build --target ${{ matrix.target }} -o ondaria-${{ github.ref_name }}-${{ matrix.name }}.deb
-          mkdir -p pkg/ondaria
-          cp target/${{ matrix.target }}/release/ondaria pkg/ondaria/
-          cp README.md packaging/ondaria.service packaging/ondaria.desktop pkg/ondaria/
-          tar -C pkg -czf ondaria-${{ github.ref_name }}-${{ matrix.name }}.tar.gz ondaria
+          sudo apt-get install -y rpm flatpak flatpak-builder
+          cargo install cargo-deb cargo-generate-rpm --locked
+          ./packaging/pack.sh deb rpm tar
+          # AppImage : uniquement en x86_64 (linuxdeploy/GTK y est éprouvé).
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-gnu" ]; then
+            ./packaging/pack.sh appimage
+          fi
 
-      - name: Paquet (macOS)
+      # L'environnement GNOME du Flatpak est volumineux et dépend du Flatpak
+      # du système : s'il échoue, les autres paquets sont tout de même publiés.
+      - name: Paquet Flatpak (Linux x86_64)
+        if: runner.os == 'Linux' && matrix.target == 'x86_64-unknown-linux-gnu'
+        continue-on-error: true
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
+          ./packaging/pack.sh flatpak
+
+      - name: Paquets (macOS)
         if: runner.os == 'macOS'
-        run: |
-          mkdir -p pkg/ondaria
-          cp target/${{ matrix.target }}/release/ondaria pkg/ondaria/
-          cp README.md pkg/ondaria/
-          tar -C pkg -czf ondaria-${{ github.ref_name }}-${{ matrix.name }}.tar.gz ondaria
+        env:
+          TARGET: ${{ matrix.target }}
+        run: ./packaging/pack.sh tar dmg
 
-      - name: Paquet (Windows)
+      - name: Paquets (Windows)
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          New-Item -ItemType Directory -Force pkg/ondaria | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/ondaria.exe pkg/ondaria/
-          Copy-Item README.md pkg/ondaria/
-          New-Item pkg/ondaria/ondaria.portable.exemple -ItemType File | Out-Null
-          Compress-Archive -Path pkg/ondaria -DestinationPath ondaria-${{ github.ref_name }}-${{ matrix.name }}.zip
+          choco install wixtoolset --no-progress -y || true
+          ./packaging/pack.sh zip msi
 
       - uses: actions/upload-artifact@v4
         with:
           name: ondaria-${{ matrix.name }}
           path: |
-            ondaria-*.tar.gz
-            ondaria-*.zip
-            ondaria-*.deb
+            target/dist/*.deb
+            target/dist/*.rpm
+            target/dist/*.AppImage
+            target/dist/*.flatpak
+            target/dist/*.tar.gz
+            target/dist/*.zip
+            target/dist/*.msi
+            target/dist/*.dmg
 
   publish:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      # La note de version : notes/v1.2.3.md si elle existe, sinon la liste des changements
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: notes
+      - id: notes
+        run: |
+          f="notes/${GITHUB_REF_NAME}.md"
+          if [ -f "$f" ]; then echo "path=$f" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/download-artifact@v4
         with:
           path: out
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') && steps.notes.outputs.path != ''
         with:
+          name: Ondaria ${{ github.ref_name }}
+          files: out/*
+          body_path: ${{ steps.notes.outputs.path }}
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/') && steps.notes.outputs.path == ''
+        with:
+          name: Ondaria ${{ github.ref_name }}
           files: out/*
           generate_release_notes: true

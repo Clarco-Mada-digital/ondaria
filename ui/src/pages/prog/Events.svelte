@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { docs, get, act } from '../../lib/api.svelte.js';
+  import { docs, get, act, duplicateDoc } from '../../lib/api.svelte.js';
   import { DAYS, PALETTE, basename, clone } from '../../lib/util.js';
   import Icon from '../../components/Icon.svelte';
   import FilePicker from '../../components/FilePicker.svelte';
@@ -23,6 +23,8 @@
     { id: 'clock', label: 'Changer d’horloge (1 h)' },
     { id: 'stop_automation', label: 'Mettre l’automate en pause' },
     { id: 'start_automation', label: 'Relancer l’automate' },
+    { id: 'station_on', label: 'Mettre l’antenne en marche (ouverture)' },
+    { id: 'station_off', label: 'Couper l’antenne (fermeture)' },
   ];
   const STARTS = [
     { id: 'hard', label: 'À l’heure pile', hint: 'fondu sur ce qui joue' },
@@ -41,6 +43,7 @@
   }
   function select(e) {
     sel = clone(e);
+    if (sel.action.type === 'station_off' && sel.action.shutdown === undefined) sel.action.shutdown = false;
     dirty = false;
   }
   async function save() {
@@ -48,6 +51,12 @@
     sel = saved;
     dirty = false;
     load();
+  }
+  async function duplicate() {
+    // désactivée : sinon l'émission passerait deux fois à la même heure
+    const c = await act(() => duplicateDoc('events', sel, (x) => (x.enabled = false)), 'Copie créée (désactivée) : changez l’heure ou les jours, puis activez-la');
+    await load();
+    select(c);
   }
   async function remove() {
     if (!confirm(`Supprimer « ${sel.name} » ? (restaurable depuis l'historique)`)) return;
@@ -61,6 +70,7 @@
     if (type === 'file') a.path = '';
     if (type === 'category') { a.category = cats[0]?.name || ''; a.count = 1; }
     if (type === 'clock') a.clock = clocks[0]?.id || '';
+    if (type === 'station_off') a.shutdown = false;
     sel.action = a;
     dirty = true;
   }
@@ -84,13 +94,15 @@
     if (a.type === 'source') return '↳ ' + (sources.find((s) => s.id === a.source)?.name || 'source ?');
     if (a.type === 'file') return '↳ ' + basename(a.path);
     if (a.type === 'category') return `↳ ${a.count}× ${a.category}`;
+    if (a.type === 'station_off') return '↳ Couper l’antenne' + (a.shutdown ? ' · extinction de l’ordinateur' : '');
     return '↳ ' + ACTIONS.find((x) => x.id === a.type)?.label;
   };
+  const isPower = (t) => t === 'station_on' || t === 'station_off';
 </script>
 
 <div class="split">
   <div class="col">
-    <button class="primary" onclick={create}><Icon name="plus" size={15} /> Nouvelle émission</button>
+    <button class="primary" onclick={create}><Icon name="plus" size={15} /> Nouvelle automatisation</button>
     <div class="card-list">
       {#each events as e (e.id)}
         <button class="item-card" class:sel={sel?.id === e.id} onclick={() => select(e)} style="opacity:{e.enabled ? 1 : .5}">
@@ -102,7 +114,7 @@
           </span>
         </button>
       {:else}
-        <div class="empty small">Aucune émission programmée.<br />Ex. : « Le Journal » tous les jours à 7h, 12h et 19h, depuis un dossier où le fichier du jour porte la date dans son nom.</div>
+        <div class="empty small">Aucune automatisation programmée.<br />Ex. : ouverture de l'antenne à 6h, « Le Journal » à 7h et 19h, fermeture à 22h.</div>
       {/each}
     </div>
   </div>
@@ -145,17 +157,26 @@
         </div>
       </details>
 
-      <div class="label">Démarrage</div>
-      <div class="opts">
-        {#each STARTS as s}
-          <button class="opt" class:on={sel.start === s.id} onclick={() => { sel.start = s.id; dirty = true; }}><b>{s.label}</b><span class="tiny muted">{s.hint}</span></button>
-        {/each}
-      </div>
+      {#if !isPower(sel.action.type)}
+        <div class="label">Démarrage</div>
+        <div class="opts">
+          {#each STARTS as s}
+            <button class="opt" class:on={sel.start === s.id} onclick={() => { sel.start = s.id; dirty = true; }}><b>{s.label}</b><span class="tiny muted">{s.hint}</span></button>
+          {/each}
+        </div>
+      {/if}
 
       <div class="label">Quoi</div>
       <select value={sel.action.type} onchange={(e) => setAction(e.currentTarget.value)}>
         {#each ACTIONS as a}<option value={a.id}>{a.label}</option>{/each}
       </select>
+      {#if sel.action.type === 'station_off'}
+        <small class="muted">L'antenne se coupe à l'heure dite. Pour un jingle de fermeture, programmez-le dans l'habillage ci-dessous.</small>
+        <label class="check"><input type="checkbox" bind:checked={sel.action.shutdown} onchange={() => (dirty = true)} /> Éteindre l'ordinateur après la fermeture</label>
+        {#if sel.action.shutdown}<small class="chip warn">L'ordinateur s'éteindra une fois le jingle de fermeture terminé. Ondaria s'arrête aussi : il ne redémarrera qu'au prochain allumage de la machine.</small>{/if}
+      {:else if sel.action.type === 'station_on'}
+        <small class="muted">L'antenne démarre à l'heure dite, même si elle était arrêtée (l'ordinateur doit être allumé et Ondaria ouvert).</small>
+      {/if}
       {#if sel.action.type === 'source'}
         <select bind:value={sel.action.source} onchange={() => (dirty = true)}>
           {#each sources as s}<option value={s.id}>{s.name}</option>{/each}
@@ -173,6 +194,9 @@
       {/if}
 
       <div class="label">Habillage</div>
+      {#if isPower(sel.action.type)}
+        <small class="muted">Le jingle d'ouverture est joué au démarrage de l'antenne ; le jingle de fermeture est joué en entier avant la coupure.</small>
+      {/if}
       <div class="grid2">
         <div class="field"><span>Jingle d'ouverture</span>
           <div class="row"><input class="grow small" value={basename(sel.intro)} readonly placeholder="aucun" /><button onclick={() => (picking = 'intro')}>…</button>{#if sel.intro}<button class="ghost" onclick={() => { sel.intro = ''; dirty = true; }}>✕</button>{/if}</div>
@@ -184,6 +208,7 @@
 
       <div class="row" style="margin-top:8px">
         {#if sel.id}<button class="danger" onclick={remove}><Icon name="trash" size={14} /> Supprimer</button>{/if}
+        {#if sel.id}<button onclick={duplicate} title="Créer une copie à modifier"><Icon name="copy" size={14} /> Dupliquer</button>{/if}
         {#if dirty}<span class="chip warn right">Modifications non enregistrées</span>{/if}
         <button class="primary" class:right={!dirty} onclick={save}><Icon name="check" size={15} /> Enregistrer</button>
       </div>

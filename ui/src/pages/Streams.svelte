@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { docs, get, post, act, live } from '../lib/api.svelte.js';
+  import { docs, get, post, act, live, duplicateDoc } from '../lib/api.svelte.js';
   import { fmtBytes, since, clone } from '../lib/util.js';
   import Icon from '../components/Icon.svelte';
 
@@ -34,6 +34,12 @@
     sel = await act(() => docs.save('streams', sel), 'Enregistré — la diffusion redémarre avec ces paramètres');
     dirty = false;
     load();
+  }
+  async function duplicate() {
+    // désactivée : deux connexions sur le même point de montage se gêneraient
+    const c = await act(() => duplicateDoc('streams', sel, (x) => (x.enabled = false)), 'Copie créée (désactivée) : changez le serveur ou le point de montage, puis activez-la');
+    await load();
+    select(c);
   }
   async function remove() {
     if (!confirm(`Supprimer « ${sel.name} » ? (restaurable depuis l'historique des réglages)`)) return;
@@ -171,6 +177,7 @@
       {#if testResult}<div class="chip {testResult.ok ? 'ok' : 'err'}" style="white-space:normal;padding:8px 12px">{testResult.message}</div>{/if}
       <div class="row">
         {#if sel.id}<button class="danger" onclick={remove}><Icon name="trash" size={14} /> Supprimer</button>{/if}
+        {#if sel.id}<button onclick={duplicate} title="Créer une copie à modifier"><Icon name="copy" size={14} /> Dupliquer</button>{/if}
         <button onclick={test} disabled={testing || !sel.host}><Icon name="bolt" size={14} /> {testing ? 'Test…' : 'Tester la connexion'}</button>
         {#if dirty}<span class="chip warn right">Non enregistré</span>{/if}
         <button class="ghost" class:right={!dirty} onclick={() => (sel = null)}>Fermer</button>

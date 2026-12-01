@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.ondaria.Ondaria</id>
+  <name>Ondaria</name>
+  <summary>Automate de diffusion radio</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Ondaria programme et diffuse une radio : grille horaire, émissions par
+      date, numéro ou hasard, publicités, jingles, diffusion Icecast/Shoutcast
+      et pilotage à distance depuis un navigateur.
+    </p>
+  </description>
+  <launchable type="desktop-id">org.ondaria.Ondaria.desktop</launchable>
+  <url type="homepage">https://github.com/ondaria/ondaria</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-11-30"/>
+  </releases>
+</component>

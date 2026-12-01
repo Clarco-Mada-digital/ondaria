@@ -129,5 +129,21 @@ table.list tr:hover td { background: color-mix(in srgb, var(--bg-3) 60%, transpa
 .tabs button { background: transparent; border: 0; border-radius: 0; border-bottom: 2px solid transparent; padding: 10px 14px; color: var(--ink-2); }
 .tabs button.on { color: var(--ink); border-bottom-color: var(--accent); }
 
-.split { display: grid; grid-template-columns: minmax(260px, 340px) 1fr; gap: var(--gap); align-items: start; }
-@media (max-width: 860px) { .split { grid-template-columns: 1fr; } }
+.split { display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); gap: var(--gap); align-items: start; }
+/* une colonne ne s'élargit jamais au-delà de la page : c'est son contenu qui défile */
+.split > *, .col > *, .grid2 > *, .grid3 > * { min-width: 0; }
+.panel { min-width: 0; }
+@media (max-width: 860px) { .split { grid-template-columns: minmax(0, 1fr); } }
+
+/* Écrans tactiles : ce qui n'apparaît qu'au survol de la souris reste visible */
+@media (hover: none) {
+  .acts, .playbtn, .grip, .qrow .acts { opacity: 1 !important; }
+  button, .btn { min-height: 36px; }
+  input, select, textarea { font-size: 16px; } /* pas de zoom automatique sur iPhone */
+}
+@media (max-width: 600px) {
+  .page { padding: 12px 12px 40px; }
+  .page-head h1 { font-size: 1.3rem; }
+  .page-head p { font-size: .85rem; }
+  .grid2, .grid3 { grid-template-columns: minmax(0, 1fr); }
+}

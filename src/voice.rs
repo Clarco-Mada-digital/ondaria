@@ -11,8 +11,6 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-pub const VOICE: &str = "fr_FR-siwis-medium";
-const VOICE_URL: &str = "https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/";
 
 /// « 14 heures », « 14 heures 30 », « midi », « minuit et quart »…
 pub fn heure_fr(h: u8, m: u8) -> String {
@@ -32,6 +30,7 @@ pub fn heure_fr(h: u8, m: u8) -> String {
 
 pub fn render_text(tpl: &str, station: &str, h: u8, m: u8) -> String {
     let tpl = if tpl.trim().is_empty() { "{station}, il est {heure}." } else { tpl };
+    let tpl = crate::studio::expand_dates(tpl, chrono::Local::now().date_naive());
     tpl.replace("{station}", station)
         .replace("{heure}", &heure_fr(h, m))
         .replace("{h}", &h.to_string())
@@ -118,12 +117,24 @@ pub fn resolve_slot(app: &App, t: &TimeAnnounce, station: &str, h: u8, m: u8) ->
 
 // ------------------------------------------------------------------ Piper
 
-fn which(cmd: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths).find_map(|d| {
-            [cmd.to_string(), format!("{cmd}.exe")].into_iter().map(|n| d.join(n)).find(|p| p.is_file())
-        })
-    })
+/// Réglages d'une voix : laquelle, quel locuteur, quelle vitesse.
+#[derive(Serialize, serde::Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct VoiceOpts {
+    /// Clé de la voix Piper (vide = voix française par défaut).
+    pub voice: String,
+    /// Locuteur, pour les voix à plusieurs personnes.
+    pub speaker: Option<u32>,
+    /// 1 = normal, 1.2 = plus rapide, 0.8 = plus lent.
+    pub speed: f32,
+    /// Silence entre les phrases (s).
+    pub pause: f32,
+}
+
+impl Default for VoiceOpts {
+    fn default() -> Self {
+        Self { voice: String::new(), speaker: None, speed: 1.0, pause: 0.3 }
+    }
 }
 
 fn venv_python(data_dir: &Path) -> PathBuf {
@@ -135,49 +146,85 @@ fn venv_python(data_dir: &Path) -> PathBuf {
     }
 }
 
-fn quiet(cmd: &mut std::process::Command) -> &mut std::process::Command {
-    #[cfg(windows)]
+/// Synthétise plusieurs phrases d'un coup (la voix n'est chargée qu'une fois).
+/// Utilise Piper autonome (téléchargé au premier besoin, sans Python) ; un
+/// ancien environnement Python déjà installé sert de secours.
+pub fn synthesize(data_dir: &Path, jobs: &[(PathBuf, String)], opts: &VoiceOpts, status: &dyn Fn(&str)) -> Result<()> {
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let voice_key = if opts.voice.trim().is_empty() { crate::tools::DEFAULT_VOICE } else { opts.voice.trim() };
+    if !crate::tools::voice_installed(data_dir, voice_key) {
+        status(&format!("téléchargement de la voix {voice_key}…"));
+    }
+    let model = crate::tools::voice_model(data_dir, voice_key)?;
+    let bin = match crate::tools::piper_path(data_dir) {
+        Some(b) => Ok(b),
+        None => {
+            status("installation de la voix de synthèse (une seule fois)…");
+            crate::tools::piper(data_dir, false)
+        }
+    };
+    let bin = match bin {
+        Ok(b) => b,
+        Err(e) if venv_python(data_dir).exists() => {
+            tracing::warn!("Piper autonome indisponible ({e:#}) : ancienne installation Python utilisée");
+            return synthesize_python(data_dir, jobs, &model, opts, status);
+        }
+        Err(e) => return Err(e),
+    };
+    status(&format!("synthèse de {} texte(s)…", jobs.len()));
+    let pdir = bin.parent().map(Path::to_path_buf).unwrap_or_default();
+    let tmp = data_dir.join("outils").join("piper-sortie");
+    std::fs::create_dir_all(&tmp)?;
+    let mut cmd = std::process::Command::new(&bin);
+    let config = crate::tools::voice_config(data_dir, voice_key)?;
+    cmd.arg("--model")
+        .arg(&model)
+        .arg("--config")
+        .arg(&config)
+        .arg("--json-input")
+        .arg("--output_dir")
+        .arg(&tmp)
+        .args(["--length_scale", &format!("{:.3}", 1.0 / opts.speed.clamp(0.5, 2.0))])
+        .args(["--sentence_silence", &format!("{:.2}", opts.pause.clamp(0.0, 3.0))])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(sp) = opts.speaker {
+        cmd.args(["--speaker", &sp.to_string()]);
+    }
+    let espeak = pdir.join("espeak-ng-data");
+    if espeak.exists() {
+        cmd.arg("--espeak_data").arg(&espeak);
+    }
+    if cfg!(target_os = "linux") {
+        cmd.env("LD_LIBRARY_PATH", &pdir);
+    } else if cfg!(target_os = "macos") {
+        cmd.env("DYLD_LIBRARY_PATH", &pdir);
+    }
+    let mut child = crate::tools::quiet(&mut cmd).spawn().context("lancement de Piper")?;
     {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    cmd
-}
-
-/// Installe Piper et la voix française (une seule fois). Nécessite Python 3.
-pub fn ensure_piper(data_dir: &Path, status: &dyn Fn(&str)) -> Result<(PathBuf, PathBuf)> {
-    let py = venv_python(data_dir);
-    if !py.exists() {
-        let sys_py = which("python3")
-            .or_else(|| which("python"))
-            .or_else(|| which("py"))
-            .context("Python 3 est nécessaire pour la voix de synthèse (python.org) — vous pouvez aussi utiliser vos propres fichiers")?;
-        status("installation de la voix de synthèse (une seule fois)…");
-        let env = data_dir.join("outils").join("piper-venv");
-        let ok = quiet(std::process::Command::new(&sys_py).args(["-m", "venv"]).arg(&env)).status()?;
-        anyhow::ensure!(ok.success(), "création de l'environnement Python impossible");
-        let ok = quiet(
-            std::process::Command::new(&py).args(["-m", "pip", "install", "-q", "--disable-pip-version-check", "piper-tts"]),
-        )
-        .status()?;
-        anyhow::ensure!(ok.success(), "installation de Piper impossible (connexion Internet ?)");
-    }
-    let vdir = data_dir.join("outils").join("voix");
-    std::fs::create_dir_all(&vdir)?;
-    let model = vdir.join(format!("{VOICE}.onnx"));
-    for ext in [".onnx", ".onnx.json"] {
-        let dest = vdir.join(format!("{VOICE}{ext}"));
-        if !dest.exists() {
-            status("téléchargement de la voix française…");
-            crate::remote::download(&format!("{VOICE_URL}{VOICE}{ext}"), &dest)?;
+        use std::io::Write;
+        let mut stdin = child.stdin.take().context("Piper")?;
+        for (out, text) in jobs {
+            let _ = std::fs::remove_file(out);
+            let line = serde_json::json!({ "text": text.replace('\n', " "), "output_file": out });
+            writeln!(stdin, "{line}")?;
         }
     }
-    Ok((py, model))
+    let out = child.wait_with_output()?;
+    let missing = jobs.iter().filter(|(p, _)| !p.exists()).count();
+    if !out.status.success() || missing > 0 {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("erreur inconnue");
+        anyhow::bail!("synthèse vocale : {missing} fichier(s) non créé(s) — {last}");
+    }
+    Ok(())
 }
 
-/// Synthétise plusieurs phrases d'un coup (la voix n'est chargée qu'une fois).
-pub fn synthesize(data_dir: &Path, jobs: &[(PathBuf, String)], status: &dyn Fn(&str)) -> Result<()> {
-    let (py, model) = ensure_piper(data_dir, status)?;
+fn synthesize_python(data_dir: &Path, jobs: &[(PathBuf, String)], model: &Path, opts: &VoiceOpts, status: &dyn Fn(&str)) -> Result<()> {
+    let py = venv_python(data_dir);
     let list = data_dir.join("outils").join("piper-taches.json");
     let js: Vec<(String, String)> = jobs.iter().map(|(p, t)| (p.to_string_lossy().to_string(), t.clone())).collect();
     std::fs::write(&list, serde_json::to_string(&js)?)?;
@@ -185,16 +232,31 @@ pub fn synthesize(data_dir: &Path, jobs: &[(PathBuf, String)], status: &dyn Fn(&
 import json, sys, wave, os
 from piper import PiperVoice
 voice = PiperVoice.load(sys.argv[1])
+cfg = None
+try:
+    from piper import SynthesisConfig
+    cfg = SynthesisConfig(length_scale=float(sys.argv[3]), speaker_id=(int(sys.argv[4]) if sys.argv[4] else None))
+except Exception:
+    pass
 jobs = json.load(open(sys.argv[2], encoding="utf-8"))
-for i, (out, text) in enumerate(jobs):
+for out, text in jobs:
     tmp = out + ".part"
     with wave.open(tmp, "wb") as w:
-        voice.synthesize_wav(text, w)
+        if cfg is not None:
+            voice.synthesize_wav(text, w, syn_config=cfg)
+        else:
+            voice.synthesize_wav(text, w)
     os.replace(tmp, out)
-    print(f"{i + 1}/{len(jobs)}", flush=True)
 "#;
-    status(&format!("synthèse de {} annonce(s)…", jobs.len()));
-    let out = quiet(std::process::Command::new(&py).arg("-c").arg(script).arg(&model).arg(&list)).output()?;
+    status(&format!("synthèse de {} texte(s)…", jobs.len()));
+    let mut cmd = std::process::Command::new(&py);
+    cmd.arg("-c")
+        .arg(script)
+        .arg(model)
+        .arg(&list)
+        .arg(format!("{:.3}", 1.0 / opts.speed.clamp(0.5, 2.0)))
+        .arg(opts.speaker.map(|s| s.to_string()).unwrap_or_default());
+    let out = crate::tools::quiet(&mut cmd).output()?;
     let _ = std::fs::remove_file(&list);
     if !out.status.success() {
         anyhow::bail!("synthèse vocale : {}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("erreur"));
@@ -221,9 +283,19 @@ pub fn generate_all(app: &App) -> Result<usize> {
     let db = app.db.clone();
     let st = move |msg: &str| db.kv_set("annonces.etat", msg);
     st("préparation…");
-    synthesize(&app.data_dir, &jobs, &st)?;
+    let opts = VoiceOpts { voice: t.voice.clone(), speaker: t.speaker, speed: t.speed, pause: 0.25 };
+    synthesize(&app.data_dir, &jobs, &opts, &st)?;
+    // Habillage : effet avant la voix (bips, carillon…) et/ou fond musical
+    if !t.chime.is_empty() || !t.bed.is_empty() {
+        st("habillage des annonces…");
+        for (p, _) in &jobs {
+            crate::studio::dress_file(p, &t.chime, &t.bed, t.bed_variation)?;
+        }
+    }
+    let cat = crate::library::category_for(&app.db, &t.category, &crate::models::ItemKind::Voice);
+    // (les fichiers viennent d'être refaits : ils prennent la catégorie actuelle)
     for (p, _) in &jobs {
-        let _ = crate::library::ensure_file(&app.db, p, None);
+        let _ = crate::library::set_file_category(&app.db, p, &cat);
     }
     app.wake_analyzer();
     st(&format!("✓ {} annonces générées le {}", jobs.len(), chrono::Local::now().format("%d/%m à %H:%M")));

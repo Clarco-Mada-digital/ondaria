@@ -16,7 +16,6 @@
   let categories = $state([]);
   let fillCat = $state('');
   let nextShows = $state([]);
-  let dragUid = $state(null);
 
   const snap = $derived(live.status?.snapshot);
   const cur = $derived(snap?.current);
@@ -52,6 +51,47 @@
   const toggleAuto = () => act(() => put('/settings', { automation: !live.status?.automation }), live.status?.automation ? 'Automate en pause : la file ne se remplit plus' : 'Automate relancé');
   const remove = (uid) => act(() => post('/queue/remove', { uid }));
   const moveTo = (uid, to) => act(() => post('/queue/move', { uid, to }));
+
+  // Glisser-déposer dans la file (à la souris, fiable aussi dans la fenêtre de l'application)
+  let qRows = [];
+  let qListEl;
+  let qdrag = $state(null); // { uid, from, y0, moved, target }
+  function qStart(e, q, i) {
+    if (e.button !== 0 || e.target.closest('button')) return;
+    qdrag = { uid: q.uid, from: i, y0: e.clientY, moved: false, target: i };
+    window.addEventListener('pointermove', qMove);
+    window.addEventListener('pointerup', qUp, { once: true });
+    window.addEventListener('pointercancel', qCancel, { once: true });
+  }
+  function qMove(e) {
+    if (!qdrag) return;
+    if (!qdrag.moved && Math.abs(e.clientY - qdrag.y0) < 5) return;
+    qdrag.moved = true;
+    e.preventDefault();
+    let t = queue.length;
+    for (let k = 0; k < queue.length; k++) {
+      const r = qRows[k]?.getBoundingClientRect();
+      if (r && e.clientY < r.top + r.height / 2) { t = k; break; }
+    }
+    qdrag.target = t;
+    const r = qListEl?.getBoundingClientRect();
+    if (r && e.clientY < r.top + 30) qListEl.scrollTop -= 10;
+    else if (r && e.clientY > r.bottom - 30) qListEl.scrollTop += 10;
+  }
+  function qCancel() {
+    window.removeEventListener('pointermove', qMove);
+    window.removeEventListener('pointerup', qUp);
+    qdrag = null;
+  }
+  function qUp() {
+    window.removeEventListener('pointermove', qMove);
+    window.removeEventListener('pointercancel', qCancel);
+    const d = qdrag;
+    qdrag = null;
+    if (!d?.moved) return;
+    const to = d.target > d.from ? d.target - 1 : d.target;
+    if (to !== d.from) moveTo(d.uid, to);
+  }
   const fill = () => act(() => post('/queue/fill', { category: fillCat, count: 3 }), '3 titres ajoutés');
   const playNow = (it) => act(() => post('/player/play', { track_id: it.track_id, path: it.path, mode: 'now' }));
 
@@ -141,7 +181,7 @@
 
   <section class="bottom">
     <div class="panel queue">
-      <div class="row panel-title">
+      <div class="row panel-title qhead">
         <h3 style="margin:0">File d'attente</h3>
         <span class="chip">{queue.length} · {fmtDur(queueTotal, true)}</span>
         <div class="row right">
@@ -155,11 +195,13 @@
           <button class="ghost" onclick={() => confirm('Vider la file ?') && act(() => post('/queue/clear'))} title="Vider"><Icon name="trash" size={15} /></button>
         </div>
       </div>
-      <div class="qlist">
+      <div class="qlist" class:sorting={qdrag?.moved} bind:this={qListEl}>
         {#each queue as q, i (q.uid)}
-          <div class="qrow" class:dragging={dragUid === q.uid} draggable="true" role="listitem"
-            ondragstart={() => (dragUid = q.uid)} ondragend={() => (dragUid = null)}
-            ondragover={(e) => e.preventDefault()} ondrop={() => { if (dragUid && dragUid !== q.uid) moveTo(dragUid, i); dragUid = null; }}>
+          <div class="qrow" class:dragging={qdrag?.moved && qdrag.uid === q.uid}
+            class:drop-before={qdrag?.moved && qdrag.target === i && qdrag.from !== i && qdrag.from !== i - 1}
+            class:drop-after={qdrag?.moved && i === queue.length - 1 && qdrag.target === queue.length && qdrag.from !== i}
+            role="listitem" bind:this={qRows[i]} onpointerdown={(e) => qStart(e, q, i)}>
+            <span class="grip" title="Glisser pour déplacer"><Icon name="grip" size={14} /></span>
             <span class="num eta">{fmtTime(q.eta)}</span>
             <span class="swatch" style="background:{q.color || ({ jingle: '#5fb7a5', spot: '#d0574f', show: '#8f7ad8' })[q.kind] || 'var(--accent)'}"></span>
             <div class="grow" style="min-width:0">
@@ -208,7 +250,7 @@
 
 <style>
   .onair { display: flex; flex-direction: column; gap: var(--gap); }
-  .hero { display: grid; grid-template-columns: 1fr auto auto; gap: 22px; align-items: stretch; }
+  .hero { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 22px; align-items: stretch; }
   .now { min-width: 0; display: flex; flex-direction: column; gap: 6px; justify-content: center; }
   .tags { gap: 8px; }
   .onair-badge { display: inline-flex; align-items: center; gap: 7px; font-weight: 800; font-size: .72rem; letter-spacing: .16em;
@@ -238,11 +280,21 @@
   .auto.on .switch span { transform: translateX(16px); background: var(--ok); }
   .next-show { border-left: 3px solid var(--c, var(--accent)); padding: 4px 10px; display: flex; flex-direction: column; gap: 2px; }
   .tape-wrap { padding: 6px 0; overflow: hidden; }
-  .bottom { display: grid; grid-template-columns: 1.5fr 1fr; gap: var(--gap); align-items: start; }
+  .bottom { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: var(--gap); align-items: start; }
+  .bottom > :global(*) { min-width: 0; }
   .qlist { display: flex; flex-direction: column; max-height: 46vh; overflow: auto; }
   .qrow { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); min-height: var(--row); }
   .qrow:hover { background: color-mix(in srgb, var(--bg-3) 50%, transparent); }
   .qrow.dragging { opacity: .4; }
+  .qhead { flex-wrap: wrap; row-gap: 8px; }
+  .qhead > :global(.right) { flex-wrap: wrap; }
+  .qrow { position: relative; cursor: grab; }
+  .qlist.sorting, .qlist.sorting .qrow { cursor: grabbing; user-select: none; }
+  .qrow.drop-before::before, .qrow.drop-after::after { content: ''; position: absolute; left: 0; right: 0; height: 3px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 8px var(--accent); z-index: 2; }
+  .qrow.drop-before::before { top: -2px; }
+  .qrow.drop-after::after { bottom: -2px; }
+  .grip { touch-action: none; color: var(--ink-2); opacity: .35; display: grid; place-items: center; margin-right: -4px; }
+  .qrow:hover .grip { opacity: .9; }
   .qrow .swatch { min-height: 26px; width: 4px; }
   .eta { color: var(--ink-2); font-size: .85rem; width: 44px; }
   .acts { display: flex; opacity: .25; transition: opacity .15s; }
@@ -250,9 +302,9 @@
   .pop-back { position: fixed; inset: 0; z-index: 300; }
   .pop { position: fixed; z-index: 301; width: 260px; display: flex; flex-direction: column; gap: 2px; box-shadow: 0 20px 50px rgba(0,0,0,.45); }
   @media (max-width: 1100px) {
-    .hero { grid-template-columns: 1fr; }
+    .hero { grid-template-columns: minmax(0, 1fr); }
     .countdown { border: 0; padding: 0; flex-direction: row; align-items: center; justify-content: space-between; }
-    .bottom { grid-template-columns: 1fr; }
+    .bottom { grid-template-columns: minmax(0, 1fr); }
     .controls { min-width: 0; }
   }
 </style>

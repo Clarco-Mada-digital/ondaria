@@ -23,7 +23,7 @@ Ondaria fait tourner votre radio toute seule, jour et nuit : grille hebdomadaire
   - **au hasard sans répétition** ;
   - le plus récent, le plus ancien, ou par ordre alphabétique ;
   - toujours le même fichier ;
-  - **depuis des liens** : fichiers directs, mais aussi **YouTube** (vidéos et playlists), **Facebook**, SoundCloud, Vimeo, Mixcloud, TikTok… Plus de 1000 sites sont gérés grâce à yt-dlp, installé automatiquement ;
+  - **depuis des liens** : fichiers directs, mais aussi **YouTube** (vidéos et playlists), **Facebook**, SoundCloud, Vimeo, Mixcloud, TikTok… Plus de 1000 sites sont gérés grâce à yt-dlp (et Deno pour YouTube), embarqués et mis à jour automatiquement ;
   - **depuis un podcast RSS**, dont les épisodes sont téléchargés et renommés avec leur date.
   - **Répétitions** : un nouveau fichier à chaque passage, le même toute la journée, ou le même N fois. Chaque fichier peut aussi passer plusieurs fois d'affilée. Le hasard peut être avec ou sans répétition.
   - Si le fichier manque : rien diffuser, prendre le plus récent, en prendre un au hasard, ou passer un fichier de secours.
@@ -31,7 +31,9 @@ Ondaria fait tourner votre radio toute seule, jour et nuit : grille hebdomadaire
 - **Émissions à heure fixe** : démarrage à l'heure pile (avec fondu), après le titre en cours, ou dans la file. Jingles d'ouverture et de fermeture, dates précises, période de validité.
 - **Vérification des 7 prochains jours** : ce qui va passer, et ce qui manque. Une alerte est envoyée chaque soir pour le lendemain.
 - **Pub** : campagnes avec période, quota par jour, heures et jours autorisés, priorité et rotation des spots. **Rapport de diffusion** en CSV pour l'annonceur.
-- **Cartwall** : jingles instantanés au clic ou au clavier (F1–F12), avec baisse automatique de la musique.
+- **Cartwall** : jingles instantanés au clic ou au clavier (F1–F12 ou n'importe quelle touche), avec baisse automatique de la musique. Mode **fond d'antenne** : le programme se met en pause en fondu, un son tourne en boucle pendant que l'animateur parle, et le programme reprend là où il était (réappui ou Échap). Aussi « lancer maintenant » et « juste après ».
+- **Studio voix** : jingles, promos, messages, dédicaces fabriqués à partir d'un texte. Voix de synthèse hors ligne (Piper, des dizaines de voix dans plus de 30 langues), fond musical **composé par Ondaria** (8 styles, variantes infinies, libre de droits), effets (whoosh, carillon, signature…), musique qui baisse sous la voix. Textes avec la date refaits chaque jour. **Annonce express** : on tape, la voix le dit à l'antenne.
+- **Outils embarqués** : yt-dlp, Deno et Piper sont des copies portables rangées dans le dossier des données (« outils »), tenues à jour. Rien à installer dans le système, ni Python ni pip.
 - **Micro de l'animateur** : bouton Micro, ou touche M maintenue comme un talkie-walkie. La musique baisse toute seule pendant qu'il parle (dosage réglable), et le micro s'ouvre et se ferme en fondu. Il n'est **jamais** ouvert sans action de l'animateur.
 - **Annonce de l'heure** : par défaut, une voix de synthèse française, libre et hors ligne, dit « Ma Radio, il est 14 heures » à l'heure pile, aux demies ou aux quarts, selon les heures et les jours choisis. L'annonce se glisse entre deux titres ou passe par-dessus la musique, avec un jingle avant si on le souhaite. On peut aussi utiliser **ses propres enregistrements** : un dossier (14h.mp3, 14h30.mp3…) ou un fichier par horaire.
 - **Arrêt de l'antenne** sans fermer l'application, avec un vrai mode pause (la bande se fige).
@@ -81,7 +83,7 @@ Le journal technique est écrit dans `ondaria.log`, dans le dossier des données
 
 **Mode portable** : placez un fichier vide `ondaria.portable` à côté du programme. Toutes les données iront alors dans `ondaria-data/`, à côté de l'exécutable (pratique sur une clé USB).
 
-**Démarrage automatique (Linux)** : `systemctl --user enable --now ondaria` (le service est fourni avec le paquet `.deb`).
+**Démarrage automatique (Linux)** : `systemctl --user enable --now ondaria` (le service est fourni avec les paquets `.deb` et `.rpm`).
 
 ## Accès depuis Internet
 
@@ -138,6 +140,30 @@ cargo build --release
 
 Sous Linux, pour compiler, il faut `libasound2-dev` (sortie carte son) et `libwebkit2gtk-4.1-dev` (fenêtre). `./dev.sh` détecte ce qui est installé et désactive le reste automatiquement.
 
+## Fabriquer les installateurs
+
+```sh
+./dev.sh pack            # tout ce que la machine permet
+./dev.sh pack deb tar    # seulement ces formats
+```
+
+Les fichiers arrivent dans `target/dist/`. Le script ne fabrique que les formats réalisables sur la machine et indique la commande à installer pour les autres :
+
+| Format | Système | Outil |
+|---|---|---|
+| `.deb` | Linux | `cargo-deb` (installé automatiquement) |
+| `.rpm` | Linux | `cargo-generate-rpm` + `rpmbuild` (`apt install rpm` / `dnf install rpm-build`) |
+| `.AppImage` | Linux | `linuxdeploy` + greffon GTK (téléchargés automatiquement) |
+| `.flatpak` | Linux | `flatpak-builder` (`apt install flatpak-builder`) |
+| `.tar.gz` | Linux, macOS | `tar` |
+| `.dmg` | macOS | `hdiutil` (fourni par macOS) |
+| `.zip` portable | Windows | `zip` |
+| `.msi` | Windows | WiX Toolset 3.x (`choco install wixtoolset`) |
+
+L'AppImage embarque GTK, WebKitGTK et les processus WebKit : elle fonctionne sur une distribution qui n'a rien de tout cela. Le `.flatpak` est autonome de la même façon (environnement GNOME).
+
+En local, on n'obtient donc que les paquets de son propre système. Sur GitHub, le workflow appelle exactement le même script sur Linux, Windows et macOS : la release contient **tous** les formats.
+
 ## Publier une version
 
 Un push ne publie **rien** : il lance seulement la vérification (compilation et tests sur les trois systèmes). Pour publier une version, quand vous le décidez :
@@ -146,7 +172,7 @@ Un push ne publie **rien** : il lance seulement la vérification (compilation et
 ./dev.sh release 0.2.0
 ```
 
-La commande vérifie que tout est commité, montre les changements depuis la dernière version et demande confirmation. Elle met ensuite le numéro de version à jour, puis crée et envoie l'étiquette `v0.2.0`. GitHub Actions compile alors pour **Linux** (x86_64 et ARM64 : `.deb` et `.tar.gz`), **Windows** (`.zip`) et **macOS** (Apple Silicon et Intel), puis publie la release.
+La commande vérifie que tout est commité, montre les changements depuis la dernière version et demande confirmation. Elle met ensuite le numéro de version à jour, puis crée et envoie l'étiquette `v0.2.0`. GitHub Actions compile alors pour **Linux** (x86_64 et ARM64 : `.deb`, `.rpm`, `.tar.gz`, et `.AppImage`/`.flatpak` en x86_64), **Windows** (`.zip` et `.msi`) et **macOS** (Apple Silicon et Intel : `.tar.gz` et `.dmg`), puis publie la release.
 
 ## Architecture
 

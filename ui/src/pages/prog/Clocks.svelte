@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { docs, act } from '../../lib/api.svelte.js';
+  import { docs, act, duplicateDoc } from '../../lib/api.svelte.js';
   import { PALETTE, basename, clone } from '../../lib/util.js';
   import Icon from '../../components/Icon.svelte';
   import FilePicker from '../../components/FilePicker.svelte';
@@ -108,6 +108,11 @@
     dirty = false;
     load();
   }
+  async function duplicate() {
+    sel = await act(() => duplicateDoc('clocks', sel), 'Copie créée : modifiez-la puis enregistrez');
+    dirty = false;
+    load();
+  }
   async function remove() {
     if (!confirm(`Supprimer l'horloge « ${sel.name} » ?`)) return;
     await act(() => docs.remove('clocks', sel.id));
@@ -177,6 +182,7 @@
         </div>
         <div class="row">
           {#if sel.id}<button class="danger" onclick={remove}><Icon name="trash" size={14} /> Supprimer</button>{/if}
+          {#if sel.id}<button onclick={duplicate} title="Créer une copie à modifier"><Icon name="copy" size={14} /> Dupliquer</button>{/if}
           {#if dirty}<span class="chip warn right">Non enregistré</span>{/if}
           <button class="primary" class:right={!dirty} onclick={save}><Icon name="check" size={15} /> Enregistrer</button>
         </div>

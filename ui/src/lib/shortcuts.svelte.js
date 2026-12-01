@@ -8,9 +8,10 @@ export const ACTIONS = [
   { id: 'micHold', label: 'Micro tant que la touche est enfoncée', def: 'M', group: 'Micro', hold: true },
   { id: 'micToggle', label: 'Ouvrir / fermer le micro', def: 'Shift+M', group: 'Micro' },
   { id: 'hour', label: 'Annoncer l’heure maintenant', def: 'H', group: 'Antenne' },
-  { id: 'stopCarts', label: 'Arrêter les jingles du cartwall', def: 'Escape', group: 'Cartwall' },
+  { id: 'stopCarts', label: 'Arrêter le fond d’antenne (le programme reprend) ou les jingles', def: 'Escape', group: 'Cartwall' },
   { id: 'antenna', label: 'Arrêter / lancer l’antenne', def: 'Ctrl+Shift+X', group: 'Antenne' },
   { id: 'palette', label: 'Palette de commandes', def: 'Ctrl+K', group: 'Navigation' },
+  { id: 'rail', label: 'Replier / déplier la barre latérale', def: 'Ctrl+B', group: 'Navigation' },
   { id: 'guide', label: 'Ouvrir le guide', def: 'G', group: 'Navigation' },
   { id: 'help', label: 'Afficher les raccourcis', def: 'Shift+?', group: 'Navigation' },
   { id: 'go1', label: 'Page Antenne', def: 'Alt+1', group: 'Navigation' },
@@ -21,6 +22,7 @@ export const ACTIONS = [
   { id: 'go6', label: 'Page Journal', def: 'Alt+6', group: 'Navigation' },
   { id: 'go7', label: 'Page Accès distant', def: 'Alt+7', group: 'Navigation' },
   { id: 'go8', label: 'Page Réglages', def: 'Alt+8', group: 'Navigation' },
+  { id: 'go9', label: 'Page Studio voix', def: 'Alt+9', group: 'Navigation' },
 ];
 
 /** Touche → texte lisible : « Ctrl+Shift+K », « F3 », « Espace »… */

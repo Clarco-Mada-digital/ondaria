@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Ondaria
+Comment=Automate de diffusion radio
+Exec=ondaria
+Icon=org.ondaria.Ondaria
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupWMClass=ondaria

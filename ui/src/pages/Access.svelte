@@ -10,6 +10,8 @@
   let name = $state('');
   let role = $state('host');
   let created = $state(null);
+  let tunnel = $state(null);
+  let tunnelBusy = $state(false);
   const isAdmin = $derived(session.me?.role === 'admin');
 
   const ROLES = [
@@ -24,9 +26,36 @@
     if (isAdmin) {
       tokens = await get('/tokens');
       settings = await get('/settings');
+      tunnel = await get('/tunnel').catch(() => null);
     }
   }
   onMount(load);
+
+  async function startTunnel() {
+    tunnelBusy = true;
+    try {
+      await act(() => post('/tunnel/start'));
+      // L'adresse publique arrive quelques secondes plus tard (téléchargement
+      // de cloudflared au premier usage).
+      for (let i = 0; i < 90; i++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        tunnel = await get('/tunnel').catch(() => tunnel);
+        if (!tunnel?.running || tunnel.url || (tunnel.message || '').startsWith('⚠')) break;
+      }
+    } finally {
+      tunnelBusy = false;
+      tunnel = await get('/tunnel').catch(() => tunnel);
+    }
+  }
+  async function stopTunnel() {
+    tunnelBusy = true;
+    try {
+      tunnel = await act(() => post('/tunnel/stop'), 'Pont fermé');
+    } finally {
+      tunnelBusy = false;
+      tunnel = await get('/tunnel').catch(() => tunnel);
+    }
+  }
 
   async function create() {
     created = await act(() => post('/tokens', { name: name.trim(), role }));
@@ -39,7 +68,7 @@
     load();
   }
   async function saveServer() {
-    settings = await act(() => put('/settings', { server: settings.server }), 'Enregistré (le changement de port s’applique au prochain démarrage)');
+    settings = await act(() => put('/settings', { server: settings.server }), 'Enregistré — redémarrez Ondaria pour appliquer le port et l’accès réseau');
     load();
   }
   function copy(t) {
@@ -97,8 +126,16 @@ setInterval(async () => {
             <input class="mono" bind:value={settings.server.public_url} placeholder="https://maradio.exemple.com ou https://xxx.ts.net" /></label>
           <label class="field"><span>Port de l'interface</span><input type="number" bind:value={settings.server.port} /></label>
         </div>
-        <label class="check small"><input type="checkbox" bind:checked={settings.server.listen_all} /> Accepter les connexions du réseau (sinon : uniquement cet ordinateur)</label>
+        <label class="check small"><input type="checkbox" bind:checked={settings.server.listen_all} /> Accepter les connexions du réseau (sinon : uniquement cet ordinateur) — à redémarrer pour appliquer</label>
         <div><button onclick={saveServer}>Enregistrer</button></div>
+        <div class="tips small">
+          <b>Depuis un téléphone sur le même Wi-Fi</b>
+          <ul>
+            <li>Utilisez l'adresse réseau ci-dessus (<span class="mono">http://…:{settings.server.port}</span>), pas <span class="mono">127.0.0.1</span>.</li>
+            <li>Chaque appareil doit passer par un lien d'accès créé plus haut : sans jeton, l'interface affiche l'écran de connexion.</li>
+            <li>Si la page ne s'ouvre pas du tout, autorisez le port {settings.server.port} dans le pare-feu de cet ordinateur (sur Linux : <span class="mono">sudo ufw allow {settings.server.port}/tcp</span>).</li>
+          </ul>
+        </div>
         <div class="tips small">
           <b>Sans ouvrir de port sur votre box</b>, le plus simple et le plus sûr :
           <ul>
@@ -109,6 +146,32 @@ setInterval(async () => {
         </div>
       </div>
     {/if}
+  {/if}
+
+  {#if isAdmin && tunnel}
+    <div class="panel col" style="margin-top:var(--gap)">
+      <h3 style="margin:0"><Icon name="link" size={16} /> Pont public (accès depuis Internet)</h3>
+      <p class="small muted" style="margin:0">Ouvre une adresse <b>https temporaire</b> joignable depuis n'importe où, sans ouvrir de port sur la box ni compte à créer. Partagez ensuite un lien d'accès (ci-dessus) : le jeton reste obligatoire. C'est l'équivalent d'un « ID de session » d'accès distant, en version web.</p>
+      {#if tunnel.running}
+        {#if tunnel.url}
+          <div class="row wrap">
+            <a class="mono small" href={tunnel.url} target="_blank" rel="noreferrer">{tunnel.url}</a>
+            <button class="small" onclick={() => copy(tunnel.url)}><Icon name="copy" size={13} /> Copier</button>
+          </div>
+          {#if tunnel.qr}<div class="qr-small">{@html tunnel.qr}</div>{/if}
+        {:else}
+          <p class="small">Connexion à Cloudflare… l'adresse apparaîtra ici.</p>
+        {/if}
+        <div class="row"><button class="danger" disabled={tunnelBusy} onclick={stopTunnel}>Fermer le pont</button></div>
+      {:else}
+        <div class="row">
+          <button class="primary" disabled={tunnelBusy} onclick={startTunnel}><Icon name="link" size={15} /> Ouvrir le pont</button>
+          {#if tunnelBusy}<span class="chip warn">Ouverture…</span>{/if}
+        </div>
+      {/if}
+      {#if tunnel.message}<small class="muted">{tunnel.message}</small>{/if}
+      <small class="muted">Première utilisation : cloudflared est téléchargé automatiquement (~40 Mo). Créez le lien d'accès <b>pendant que le pont est ouvert</b> pour qu'il pointe vers cette adresse. Fermer Ondaria ferme le pont. Pour un accès privé sans exposition publique, Tailscale reste préférable.</small>
+    </div>
   {/if}
 
   <div class="panel col" style="margin-top:var(--gap)">
@@ -164,4 +227,5 @@ setInterval(async () => {
   .qrs { display: flex; gap: 16px; flex-wrap: wrap; justify-content: center; }
   .qr-card { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px; background: var(--bg); border-radius: var(--radius); }
   .qr :global(svg) { width: 200px; height: 200px; border-radius: 8px; }
+  .qr-small :global(svg) { width: 140px; height: 140px; border-radius: 8px; }
 </style>

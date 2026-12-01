@@ -3,6 +3,8 @@
   import { get, put, post, act, download, session, toast, docs } from '../lib/api.svelte.js';
   import { appearance, applyAppearance, THEMES, FONTS, DEFAULT_APPEARANCE } from '../lib/theme.svelte.js';
   import Icon from '../components/Icon.svelte';
+  import FilePicker from '../components/FilePicker.svelte';
+  import Updates from '../components/Updates.svelte';
   import { ACTIONS, keyOf, comboOf } from '../lib/shortcuts.svelte.js';
 
   const fromHash = () => new URLSearchParams(location.hash.split('?')[1] || '').get('t');
@@ -17,6 +19,28 @@
   let dirty = $state(false);
   const isAdmin = $derived(session.me?.role === 'admin');
 
+  // Transfert vers un autre ordinateur : export / import de la configuration
+  let imp = $state(null); // { data, info, remap: { ancien: nouveau } }
+  let pickFor = $state(null);
+  const KIND_COUNT = { folders: 'bibliothèque(s)', categories: 'catégorie(s)', sources: 'source(s)', clocks: 'horloge(s)', grid: 'plage(s) de grille', events: 'émission(s)', campaigns: 'campagne(s) pub', streams: 'serveur(s) de diffusion', cartwall: 'page(s) de cartouches' };
+  const remapList = () => Object.entries(imp?.remap || {}).filter(([a, b]) => b && b.trim() && a !== b.trim()).map(([a, b]) => [a, b.trim()]);
+  async function importFile(f) {
+    if (!f) return;
+    let data;
+    try { data = JSON.parse(await f.text()); } catch { toast('Fichier illisible : ce n’est pas un export Ondaria', 'err'); return; }
+    const info = await act(() => post('/config/import', { data, dry: true }));
+    if (info) imp = { data, info, remap: Object.fromEntries(info.roots.map((r) => [r.path, ''])) };
+  }
+  async function recheck() {
+    const info = await act(() => post('/config/import', { data: imp.data, remap: remapList(), dry: true }));
+    if (info) imp.info = info;
+  }
+  async function doImport() {
+    if (!confirm('Remplacer toute la configuration de cet ordinateur par celle du fichier ? (une sauvegarde est faite juste avant)')) return;
+    const r = await act(() => post('/config/import', { data: imp.data, remap: remapList() }), 'Configuration importée');
+    if (r) { imp = null; load(); loadHist(); }
+  }
+
   const TABS = [
     { id: 'apparence', label: 'Apparence', icon: 'palette' },
     { id: 'raccourcis', label: 'Raccourcis', icon: 'key' },
@@ -25,6 +49,7 @@
     { id: 'automate', label: 'Automate', icon: 'shuffle', admin: true },
     { id: 'alertes', label: 'Alertes', icon: 'warn', admin: true },
     { id: 'historique', label: 'Historique & sauvegardes', icon: 'history' },
+    { id: 'majs', label: 'Mises à jour', icon: 'download' },
   ];
 
   async function load() {
@@ -166,6 +191,8 @@
         </tbody>
       </table>
     </div>
+  {:else if tab === 'majs'}
+    <Updates />
   {:else if tab === 'historique'}
     <div class="col">
       {#if isAdmin}
@@ -173,6 +200,47 @@
           <Icon name="download" />
           <div class="grow"><b>Sauvegarde complète</b><div class="small muted">Toute la station dans un seul fichier : bibliothèque, grille, émissions, pubs, serveurs, réglages. Une sauvegarde automatique est aussi faite chaque jour dans le dossier des données.</div></div>
           <button class="primary" onclick={() => act(() => download('/backup', 'ondaria.db'))}>Télécharger</button>
+        </div>
+        <div class="panel col">
+          <div class="row wrap">
+            <Icon name="upload" />
+            <div class="grow"><b>Changer d’ordinateur : exporter / importer la configuration</b>
+              <div class="small muted">Réglages, bibliothèques, catégories, sources, horloges, grille, émissions, pubs, serveurs de diffusion, cartouches, et où en est chaque source (épisode en cours…).
+                Sur le nouvel ordinateur : installez Ondaria, importez ce fichier, indiquez où sont vos dossiers, et vous pouvez diffuser.
+                <br />⚠ Le fichier contient les mots de passe des serveurs de diffusion : gardez-le en lieu sûr.</div></div>
+            <button onclick={() => act(() => download('/config/export', 'ondaria-configuration.json'))}><Icon name="download" size={14} /> Exporter</button>
+            <label class="btn">Importer…<input type="file" accept=".json,application/json" hidden onchange={(e) => { importFile(e.currentTarget.files[0]); e.currentTarget.value = ''; }} /></label>
+          </div>
+          {#if imp}
+            <div class="col import">
+              <div class="small">Fichier exporté le <b>{(imp.info.exported_at || '').replace('T', ' ').slice(0, 16)}</b> (Ondaria {imp.info.version}) :
+                {Object.entries(imp.info.counts).filter(([, n]) => n).map(([k, n]) => `${n} ${KIND_COUNT[k] || k}`).join(', ')}.</div>
+              {#if imp.info.roots.length}
+                <div class="label">Dossiers introuvables sur cet ordinateur : où sont-ils maintenant ?</div>
+                {#each imp.info.roots as r}
+                  <div class="row wrap">
+                    <span class="small" style="min-width:150px">{r.what}</span>
+                    <span class="mono tiny muted ellipsis" style="max-width:260px" title={r.path}>{r.path}</span>
+                    <span>→</span>
+                    <input class="grow mono small" placeholder="nouveau chemin" bind:value={imp.remap[r.path]} />
+                    <button class="small" onclick={() => (pickFor = r.path)}><Icon name="folder" size={13} /> Parcourir</button>
+                  </div>
+                {/each}
+                <div class="tiny muted">Le début des chemins est remplacé partout (fichiers des émissions, jingles, secours… compris). Laissez vide pour corriger plus tard dans Bibliothèque.</div>
+              {/if}
+              {#if imp.info.missing.length}
+                <details><summary class="small" style="color:var(--warn)">⚠ {imp.info.missing.length} chemin(s) encore introuvable(s)</summary>
+                  <div class="mono tiny files">{#each imp.info.missing as m}<div>{m}</div>{/each}</div></details>
+              {:else}
+                <div class="small" style="color:var(--ok)">✓ Tous les fichiers et dossiers sont trouvés.</div>
+              {/if}
+              <div class="row">
+                <button class="ghost" onclick={() => (imp = null)}>Annuler</button>
+                {#if imp.info.roots.length}<button onclick={recheck}><Icon name="refresh" size={14} /> Revérifier</button>{/if}
+                <button class="primary right" onclick={doImport}><Icon name="check" size={14} /> Importer et remplacer</button>
+              </div>
+            </div>
+          {/if}
         </div>
       {/if}
       <div class="panel">
@@ -254,7 +322,11 @@
   {/if}
 </div>
 
+{#if pickFor}<FilePicker mode="dir" onclose={() => (pickFor = null)} onpick={(p) => { imp.remap[pickFor] = p; pickFor = null; }} />{/if}
+
 <style>
+  .import { border-top: 1px solid var(--line); padding-top: 10px; gap: 8px; }
+  .import .files { max-height: 180px; overflow: auto; margin-top: 6px; color: var(--ink-2); }
   .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
   .theme { flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px; white-space: normal; text-align: left; background: var(--tb2); color: var(--ti); border-color: color-mix(in srgb, var(--ti) 15%, transparent); }
   .theme.on { box-shadow: 0 0 0 2px var(--ta); border-color: var(--ta); }

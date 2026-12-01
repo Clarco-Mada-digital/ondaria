@@ -14,9 +14,10 @@ pub const K_EVENTS: &str = "events";
 pub const K_CAMPAIGNS: &str = "campaigns";
 pub const K_STREAMS: &str = "streams";
 pub const K_CARTWALL: &str = "cartwall";
+pub const K_CREATIONS: &str = "creations";
 
 pub const ALL_KINDS: &[&str] =
-    &[K_SETTINGS, K_FOLDERS, K_CATEGORIES, K_SOURCES, K_CLOCKS, K_GRID, K_EVENTS, K_CAMPAIGNS, K_STREAMS, K_CARTWALL];
+    &[K_SETTINGS, K_FOLDERS, K_CATEGORIES, K_SOURCES, K_CLOCKS, K_GRID, K_EVENTS, K_CAMPAIGNS, K_STREAMS, K_CARTWALL, K_CREATIONS];
 
 // ------------------------------------------------------------------ Réglages
 
@@ -55,6 +56,7 @@ pub struct Settings {
     pub time_announce: TimeAnnounce,
     pub mic: MicSettings,
     pub server: ServerSettings,
+    pub updates: UpdateSettings,
     /// Apparence : stockée ici pour suivre l'utilisateur sur tous ses appareils.
     pub appearance: serde_json::Value,
 }
@@ -88,6 +90,7 @@ impl Default for Settings {
             time_announce: TimeAnnounce::default(),
             mic: MicSettings::default(),
             server: ServerSettings::default(),
+            updates: UpdateSettings::default(),
             appearance: serde_json::json!({}),
         }
     }
@@ -140,6 +143,17 @@ pub struct TimeAnnounce {
     pub folder: String,
     /// Fichier précis par horaire « HH:MM ».
     pub custom: std::collections::BTreeMap<String, String>,
+    /// Voix de synthèse (vide = voix française par défaut), locuteur, vitesse.
+    pub voice: String,
+    pub speaker: Option<u32>,
+    pub speed: f32,
+    /// Effet joué juste avant la voix (« bip », « carillon »… vide = aucun).
+    pub chime: String,
+    /// Fond musical généré sous la voix (« synth:douce »… vide = aucun).
+    pub bed: String,
+    pub bed_variation: u32,
+    /// Catégorie des annonces dans la bibliothèque (vide = « voix »).
+    pub category: String,
 }
 
 impl Default for TimeAnnounce {
@@ -157,6 +171,13 @@ impl Default for TimeAnnounce {
             use_voice: true,
             folder: String::new(),
             custom: Default::default(),
+            voice: String::new(),
+            speaker: None,
+            speed: 1.0,
+            chime: String::new(),
+            bed: String::new(),
+            bed_variation: 0,
+            category: String::new(),
         }
     }
 }
@@ -177,6 +198,24 @@ pub struct MicSettings {
 impl Default for MicSettings {
     fn default() -> Self {
         Self { device: None, gain_db: 0.0, duck_db: -15.0, fade_s: 0.4 }
+    }
+}
+
+/// Mises à jour d'Ondaria.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct UpdateSettings {
+    /// Regarder s'il existe une nouvelle version (toutes les 6 heures).
+    pub auto_check: bool,
+    /// L'installer toute seule, à l'heure creuse choisie.
+    pub auto_install: bool,
+    /// « HH:MM » : début de la plage d'installation (30 minutes).
+    pub install_at: String,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self { auto_check: true, auto_install: false, install_at: "04:00".into() }
     }
 }
 
@@ -264,6 +303,8 @@ pub enum PickMode {
     Sequence,
     /// Aléatoire sans répétition jusqu'à épuisement du dossier.
     Random,
+    /// Tous les fichiers du dossier, dans l'ordre, à chaque déclenchement.
+    All,
     Newest,
     Oldest,
     Alphabetical,
@@ -340,6 +381,24 @@ pub struct Source {
     pub random_no_repeat: bool,
     /// Mode « Toujours le même » : le fichier choisi (vide = premier du dossier).
     pub fixed_file: String,
+    /// Liens surveillés : mots-clés à trouver / à exclure (séparés par des virgules).
+    pub link_include: String,
+    pub link_exclude: String,
+    /// Où chercher : « title », « title_desc », « all » (titre, description, tags).
+    pub link_search_in: String,
+    /// Âge maximum des vidéos en jours (0 = pas de limite, 1 = aujourd'hui seulement).
+    pub link_max_age_days: u32,
+    /// Nombre de vidéos récentes examinées à chaque vérification.
+    pub link_scan: u32,
+    /// Vérifier toutes les N minutes (0 = réglage général).
+    pub check_every_min: u32,
+    /// Plage horaire des vérifications « HH:MM » (vide = toute la journée).
+    pub check_from: String,
+    pub check_until: String,
+    /// Une seule publication par jour : dès qu'elle est là, plus de vérification avant demain.
+    pub one_per_day: bool,
+    /// Catégorie des fichiers de la source dans la bibliothèque (vide = selon le type).
+    pub category: String,
 }
 
 impl Default for Source {
@@ -367,6 +426,16 @@ impl Default for Source {
             repeat_each: 1,
             random_no_repeat: true,
             fixed_file: String::new(),
+            link_include: String::new(),
+            link_exclude: String::new(),
+            link_search_in: "title".into(),
+            link_max_age_days: 0,
+            link_scan: 15,
+            check_every_min: 0,
+            check_from: String::new(),
+            check_until: String::new(),
+            one_per_day: false,
+            category: String::new(),
         }
     }
 }
@@ -488,6 +557,14 @@ pub enum EventAction {
     Clock { clock: String },
     StopAutomation,
     StartAutomation,
+    /// Met l'antenne en marche (ouverture de la station à l'heure dite).
+    StationOn,
+    /// Coupe l'antenne (fermeture de la station).
+    StationOff {
+        /// Éteindre l'ordinateur une fois la fermeture terminée.
+        #[serde(default)]
+        shutdown: bool,
+    },
 }
 
 // ------------------------------------------------------------------ Publicité
@@ -634,4 +711,16 @@ pub struct Cart {
     pub key: String,
     /// Baisse la musique pendant la lecture (dB, 0 = non).
     pub duck_db: f32,
+    /// « jingle » (par-dessus), « fond » (en boucle pendant qu'on parle),
+    /// « maintenant » (coupe le programme), « suivant » (après le titre en cours).
+    pub mode: String,
+    /// Fond : mettre le programme en pause (sinon il continue, baissé).
+    pub pause_program: bool,
+    /// Fond : ouvrir le micro automatiquement.
+    pub mic: bool,
+    /// Fondus d'entrée / de sortie (s).
+    pub fade_in: f32,
+    pub fade_out: f32,
+    /// Jingle : rejouer en boucle jusqu'au prochain appui.
+    pub looping: bool,
 }

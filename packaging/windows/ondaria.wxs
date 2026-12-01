@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Installateur Windows (WiX Toolset 3.x).
+     Compilé par packaging/pack.sh : candle -dVersion=… -dBinary=… puis light. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="Ondaria"
+           Language="1036"
+           Version="$(var.Version)"
+           Manufacturer="Ondaria"
+           UpgradeCode="80df941a-12f2-4874-9848-578e0155563f">
+
+    <Package Id="*"
+             InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perMachine"
+             Platform="x64"
+             Description="Automate de diffusion radio" />
+
+    <MajorUpgrade DowngradeErrorMessage="Une version plus récente d'Ondaria est déjà installée." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="OndariaIcon" SourceFile="packaging\icons\ondaria.ico" />
+    <Property Id="ARPPRODUCTICON" Value="OndariaIcon" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/ondaria/ondaria" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="Ondaria" />
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="AppMenuFolder" Name="Ondaria" />
+      </Directory>
+      <Directory Id="DesktopFolder" />
+    </Directory>
+
+    <ComponentGroup Id="OndariaFiles" Directory="INSTALLDIR">
+      <Component Id="MainExecutable" Guid="4b7e5733-938d-410b-84af-9ec830975dc2">
+        <File Id="OndariaExe" Source="$(var.Binary)" KeyPath="yes" />
+      </Component>
+      <Component Id="ReadmeFile" Guid="54600e04-9ab6-4a99-a892-3abff97f75bc">
+        <File Id="Readme" Source="README.md" />
+      </Component>
+    </ComponentGroup>
+
+    <Component Id="ApplicationShortcut" Directory="AppMenuFolder" Guid="45e69830-31ee-44c0-93e5-8e4411d837e6">
+      <Shortcut Id="StartMenuShortcut"
+                Name="Ondaria"
+                Description="Automate de diffusion radio"
+                Target="[INSTALLDIR]ondaria.exe"
+                WorkingDirectory="INSTALLDIR"
+                Icon="OndariaIcon" />
+      <RemoveFolder Id="RemoveAppMenuFolder" On="uninstall" />
+      <RegistryValue Root="HKMU" Key="Software\Ondaria" Name="installed"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Feature Id="MainFeature" Title="Ondaria" Level="1">
+      <ComponentGroupRef Id="OndariaFiles" />
+      <ComponentRef Id="ApplicationShortcut" />
+    </Feature>
+  </Product>
+</Wix>

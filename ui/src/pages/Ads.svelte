@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { docs, get, act, download } from '../lib/api.svelte.js';
+  import { docs, get, act, download, duplicateDoc } from '../lib/api.svelte.js';
   import { DAYS, basename, clone, today } from '../lib/util.js';
   import Icon from '../components/Icon.svelte';
   import FilePicker from '../components/FilePicker.svelte';
@@ -28,6 +28,12 @@
   }
   async function save() {
     sel = await act(() => docs.save('campaigns', sel), 'Campagne enregistrée');
+    dirty = false;
+    load();
+  }
+  async function duplicate() {
+    // désactivée : sinon les spots passeraient deux fois plus souvent
+    sel = await act(() => duplicateDoc('campaigns', sel, (x) => (x.enabled = false)), 'Copie créée (désactivée) : modifiez-la puis activez-la');
     dirty = false;
     load();
   }
@@ -105,6 +111,7 @@
         </div>
         <div class="row">
           {#if sel.id}<button class="danger" onclick={remove}><Icon name="trash" size={14} /> Supprimer</button>{/if}
+          {#if sel.id}<button onclick={duplicate} title="Créer une copie à modifier"><Icon name="copy" size={14} /> Dupliquer</button>{/if}
           {#if dirty}<span class="chip warn right">Non enregistré</span>{/if}
           <button class="primary" class:right={!dirty} onclick={save}><Icon name="check" size={15} /> Enregistrer</button>
         </div>

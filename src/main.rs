@@ -11,12 +11,18 @@ mod db;
 #[cfg(feature = "bureau")]
 mod desktop;
 mod library;
+mod links;
 mod models;
 mod planner;
+mod power;
 mod remote;
 mod rules;
 mod server;
 mod stream;
+mod tunnel;
+mod update;
+mod studio;
+mod tools;
 mod voice;
 
 use anyhow::{Context, Result};
@@ -194,6 +200,8 @@ fn main() -> Result<()> {
     let port = settings.server.port;
     let ui_url = format!("http://127.0.0.1:{port}/");
 
+    // Juste après une mise à jour : l'ancienne version libère le port
+    update::wait_after_update(port);
     // Déjà lancé ? On réaffiche la fenêtre existante au lieu de lancer une deuxième radio.
     if let Some(shown) = ask_existing(port) {
         tracing::info!("Ondaria est déjà en marche sur le port {port}");
@@ -252,6 +260,8 @@ fn main() -> Result<()> {
             desktop::run(ui_url, settings.station_name.clone())?;
         }
     }
+    // Ne jamais laisser un pont public ouvert derrière soi.
+    tunnel::stop();
     Ok(())
 }
 
@@ -276,6 +286,7 @@ async fn start_station(
     app::spawn_scanner(app.clone());
     app::spawn_stream_alerts(app.clone());
     remote::spawn(app.clone());
+    update::spawn(app.clone());
     app::resume(&app);
     tokio::spawn(planner::Planner::new(app.clone()).run());
 

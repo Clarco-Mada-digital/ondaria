@@ -1,0 +1,46 @@
+app-id: org.ondaria.Ondaria
+runtime: org.gnome.Platform
+runtime-version: '48'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: ondaria
+
+# Ondaria a besoin du réseau (interface web, Icecast), de lire la musique de
+# l'utilisateur et de sortir le son. Le reste du bac à sable est fermé.
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=pulseaudio
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --filesystem=home
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.portal.Desktop
+
+modules:
+  - name: ondaria
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/ondaria/cargo
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      - cargo build --release --offline --no-default-features --features sortie-locale,bureau
+      - install -Dm755 target/release/ondaria /app/bin/ondaria
+      - install -Dm644 packaging/flatpak/org.ondaria.Ondaria.desktop
+        /app/share/applications/org.ondaria.Ondaria.desktop
+      - install -Dm644 packaging/flatpak/org.ondaria.Ondaria.metainfo.xml
+        /app/share/metainfo/org.ondaria.Ondaria.metainfo.xml
+      - |
+        for s in 32 48 64 128 256 512; do
+          install -Dm644 "packaging/icons/ondaria-$s.png" \
+            "/app/share/icons/hicolor/${s}x${s}/apps/org.ondaria.Ondaria.png"
+        done
+    sources:
+      # __SOURCE_DIR__ est remplacé par packaging/pack.sh : il pointe vers une
+      # copie propre du projet (sans target/, .git ni node_modules).
+      - type: dir
+        path: __SOURCE_DIR__
+      - cargo-sources.json

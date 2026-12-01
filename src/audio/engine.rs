@@ -79,6 +79,12 @@ pub enum Cmd {
     Clear,
     Overlay { item: QueueItem, duck_db: f32 },
     StopOverlays,
+    /// Fond d'antenne : un son en boucle pendant que l'animateur parle.
+    /// `pause_program` : le programme baisse en fondu puis se met en pause ;
+    /// sinon il continue, baissé de `duck_db`.
+    Bed { item: QueueItem, fade_in: f32, pause_program: bool, duck_db: f32 },
+    /// Arrête le fond (fondu) et, si demandé, reprend le programme là où il était.
+    StopBed { fade_out: f32, resume: bool },
     SetMasterGain(f32),
     SetCrossfade(f32),
     Resume { item: QueueItem, pos: f64 },
@@ -105,6 +111,8 @@ pub struct Snapshot {
     pub current: Option<NowPlaying>,
     pub fading: Vec<NowPlaying>,
     pub overlays: Vec<NowPlaying>,
+    /// Fond d'antenne en cours (Cartwall)
+    pub bed: Option<NowPlaying>,
     pub queue: Vec<QueueItem>,
     pub level: [f32; 2],
     pub paused: bool,
@@ -190,6 +198,8 @@ struct Deck {
     started: bool,
     duck: f32,
     finished: bool,
+    /// Rejoue depuis le début à la fin (fonds d'antenne).
+    looping: bool,
 }
 
 impl Deck {
@@ -199,7 +209,7 @@ impl Deck {
             let _ = dec.seek(item.cue_in);
         }
         let gain = 10f32.powf(item.gain_db / 20.0);
-        Ok(Self { item, dec, gain, env: 1.0, env_target: 1.0, env_step: 0.0, started: false, duck: 0.0, finished: false })
+        Ok(Self { item, dec, gain, env: 1.0, env_target: 1.0, env_step: 0.0, started: false, duck: 0.0, finished: false, looping: false })
     }
     fn fade_to(&mut self, target: f32, secs: f32, rate: u32) {
         let frames = (secs.max(0.01) * rate as f32).max(1.0);
@@ -216,8 +226,16 @@ impl Deck {
         }
         let frames = out.len() / 2;
         let end = self.item.end();
-        let n = self.dec.read(&mut tmp[..frames * 2]);
-        let mut alive = n == frames;
+        if self.looping && end > 0.5 && self.pos() >= end {
+            let _ = self.dec.seek(self.item.cue_in);
+        }
+        let mut n = self.dec.read(&mut tmp[..frames * 2]);
+        if self.looping && n < frames {
+            // fin du fichier : on reprend au début, sans trou
+            let _ = self.dec.seek(self.item.cue_in);
+            n += self.dec.read(&mut tmp[n * 2..frames * 2]);
+        }
+        let mut alive = n == frames || (self.looping && n > 0);
         let mut env = self.env;
         let g = self.gain * extra_gain;
         for i in 0..n {
@@ -236,7 +254,7 @@ impl Deck {
         if self.env_target <= 0.0 && env <= 0.0001 {
             alive = false;
         }
-        if end > 0.5 && self.pos() >= end {
+        if end > 0.5 && self.pos() >= end && !self.looping {
             alive = false;
         }
         if !alive {
@@ -257,6 +275,12 @@ pub struct Engine {
     preload: Option<Deck>,
     fading: Vec<Deck>,
     overlays: Vec<Deck>,
+    bed: Option<Deck>,
+    /// Volume du programme (0…1) : baissé en fondu avant une pause pour un fond d'antenne.
+    hold: f32,
+    hold_target: f32,
+    /// La pause en cours a été demandée par le fond d'antenne.
+    bed_paused: bool,
     paused: bool,
     crossfade: f32,
     master: f32,
@@ -292,6 +316,10 @@ pub fn start(rate: u32, crossfade: f32, master_db: f32) -> EngineHandle {
         preload: None,
         fading: vec![],
         overlays: vec![],
+        bed: None,
+        hold: 1.0,
+        hold_target: 1.0,
+        bed_paused: false,
         paused: false,
         crossfade,
         master: 10f32.powf(master_db / 20.0),
@@ -383,7 +411,51 @@ impl Engine {
                 }
                 self.paused = false;
             }
-            Cmd::Pause(p) => self.paused = p,
+            Cmd::Pause(p) => {
+                self.paused = p;
+                if !p {
+                    // reprise : le programme revient en fondu s'il avait été baissé
+                    self.hold_target = 1.0;
+                    self.bed_paused = false;
+                }
+            }
+            Cmd::Bed { item, fade_in, pause_program, duck_db } => match Deck::open(item.clone(), self.rate) {
+                Ok(mut d) => {
+                    if let Some(mut old) = self.bed.take() {
+                        old.looping = false;
+                        old.fade_to(0.0, 0.6, self.rate);
+                        self.overlays.push(old);
+                    }
+                    d.looping = true;
+                    d.started = true;
+                    d.env = 0.0;
+                    d.fade_to(1.0, fade_in.max(0.05), self.rate);
+                    d.duck = if pause_program { 0.0 } else { duck_db.min(0.0) };
+                    if pause_program && !self.paused {
+                        self.hold_target = 0.0;
+                        self.bed_paused = true;
+                    }
+                    self.emit(EngineEvent::Started { item, at: now_ms() });
+                    self.bed = Some(d);
+                }
+                Err(e) => self.emit(EngineEvent::Error { path: item.path, message: e.to_string() }),
+            },
+            Cmd::StopBed { fade_out, resume } => {
+                if let Some(mut d) = self.bed.take() {
+                    d.looping = false;
+                    d.duck = 0.0;
+                    d.fade_to(0.0, fade_out.max(0.05), self.rate);
+                    self.overlays.push(d);
+                }
+                if resume && (self.bed_paused || self.hold_target < 1.0) {
+                    if self.paused && self.bed_paused {
+                        self.paused = false;
+                        self.hold = 0.0;
+                    }
+                    self.hold_target = 1.0;
+                    self.bed_paused = false;
+                }
+            }
             Cmd::Remove(uid) => {
                 self.queue.retain(|q| q.uid != uid);
                 if self.preload.as_ref().map(|p| p.item.uid) == Some(uid) {
@@ -482,9 +554,20 @@ impl Engine {
             .overlays
             .iter()
             .filter(|d| !d.finished && d.duck < 0.0)
+            .chain(self.bed.iter().filter(|d| d.duck < 0.0))
             .map(|d| 10f32.powf(d.duck / 20.0))
             .fold(mic_duck, f32::min);
         self.duck += (duck_target - self.duck) * 0.15;
+        // Programme baissé / remonté en fondu (≈ 0,7 s) autour d'un fond d'antenne
+        let step = CHUNK as f32 / (0.7 * self.rate as f32);
+        if self.hold < self.hold_target {
+            self.hold = (self.hold + step).min(self.hold_target);
+        } else if self.hold > self.hold_target {
+            self.hold = (self.hold - step).max(self.hold_target);
+        }
+        if self.bed_paused && self.hold_target == 0.0 && self.hold <= 0.0 && !self.paused {
+            self.paused = true;
+        }
 
         // En pause, les platines sont figées (le micro reste utilisable)
         if !self.paused {
@@ -532,7 +615,7 @@ impl Engine {
                 self.start_next();
             }
 
-            let duck = self.duck;
+            let duck = self.duck * self.hold.powf(1.5);
             if let Some(cur) = &mut self.current {
                 if !cur.mix_into(mix, tmp, duck) {
                     let d = self.current.take().unwrap();
@@ -545,16 +628,23 @@ impl Engine {
                 d.mix_into(mix, tmp, duck);
             }
             self.fading.retain(|d| !d.finished);
-            let mut ended = vec![];
-            for d in &mut self.overlays {
-                if !d.mix_into(mix, tmp, 1.0) {
-                    ended.push(d.item.clone());
-                }
+        }
+        // Cartwall et fond d'antenne : jouent aussi quand le programme est en pause
+        let mut ended = vec![];
+        for d in &mut self.overlays {
+            if !d.mix_into(mix, tmp, 1.0) {
+                ended.push(d.item.clone());
             }
-            self.overlays.retain(|d| !d.finished);
-            for it in ended {
-                self.emit(EngineEvent::Ended { item: it, at: now_ms(), played: 0.0 });
+        }
+        self.overlays.retain(|d| !d.finished);
+        if let Some(b) = &mut self.bed {
+            if !b.mix_into(mix, tmp, 1.0) {
+                ended.push(b.item.clone());
+                self.bed = None;
             }
+        }
+        for it in ended {
+            self.emit(EngineEvent::Ended { item: it, at: now_ms(), played: 0.0 });
         }
 
         // Voix du micro
@@ -633,6 +723,7 @@ impl Engine {
         s.current = self.current.as_ref().map(|d| NowPlaying { item: d.item.clone(), pos: d.pos() });
         s.fading = self.fading.iter().map(|d| NowPlaying { item: d.item.clone(), pos: d.pos() }).collect();
         s.overlays = self.overlays.iter().map(|d| NowPlaying { item: d.item.clone(), pos: d.pos() }).collect();
+        s.bed = self.bed.as_ref().map(|d| NowPlaying { item: d.item.clone(), pos: d.pos() });
         // Heures de passage estimées
         let mut t = now as f64
             + self

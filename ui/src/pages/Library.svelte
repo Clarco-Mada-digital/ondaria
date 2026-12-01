@@ -1,10 +1,11 @@
 <script>
   import { onMount } from 'svelte';
-  import { get, post, patch, docs, act, live } from '../lib/api.svelte.js';
-  import { fmtDur, PALETTE, KIND_LABEL } from '../lib/util.js';
+  import { get, post, patch, docs, act, live, toast } from '../lib/api.svelte.js';
+  import { fmtDur, PALETTE, KIND_LABEL, basename } from '../lib/util.js';
   import Icon from '../components/Icon.svelte';
   import FilePicker from '../components/FilePicker.svelte';
   import Modal from '../components/Modal.svelte';
+  import Dropdown from '../components/Dropdown.svelte';
 
   let folders = $state([]);
   let cats = $state([]);
@@ -14,51 +15,122 @@
   let q = $state('');
   let cat = $state('');
   let sort = $state('title');
-  let onlyMissing = $state(false);
+  let status = $state('');
+  let folder = $state('');
   let picking = $state(false);
+  let newFolder = $state(null);
   let detail = $state(null);
   let catEdit = $state(null);
+  let loading = $state(false);
+  let selected = $state(new Set());
+  let lastClicked = null;
+
+  const SORTS = [['title', 'Titre'], ['artist', 'Artiste'], ['recent', 'Ajout récent'], ['played', 'Dernière diffusion'], ['duration', 'Durée']];
+  const STATUSES = [['', 'Tous les titres'], ['active', 'En rotation'], ['disabled', 'Exclus de la rotation'], ['never', 'Jamais diffusés'], ['pending', 'Pas encore analysés'], ['missing', 'Fichiers manquants']];
+  const catOf = (name) => cats.find((c) => c.name === name);
+  const count = (name) => stats?.categories.find((c) => c.name === name)?.count || 0;
+  const folderCount = (id) => stats?.folders?.find((f) => f.id === id)?.count || 0;
+  const activeFilters = $derived((status ? 1 : 0) + (folder ? 1 : 0) + (sort !== 'title' ? 1 : 0));
 
   async function loadMeta() {
     [folders, cats, stats] = await Promise.all([docs.list('folders'), docs.list('categories'), get('/library/stats')]);
   }
   async function search(append = false) {
-    const p = new URLSearchParams({ q, category: cat, sort, limit: 100, offset: append ? items.length : 0, missing: onlyMissing });
-    const r = await get('/tracks?' + p);
-    items = append ? [...items, ...r.items] : r.items;
-    total = r.total;
+    if (loading && append) return;
+    loading = true;
+    try {
+      const p = new URLSearchParams({ q, category: cat, sort, status, folder, limit: 100, offset: append ? items.length : 0 });
+      const r = await get('/tracks?' + p);
+      items = append ? [...items, ...r.items] : r.items;
+      total = r.total;
+      if (!append) selected = new Set();
+    } finally {
+      loading = false;
+    }
   }
-  onMount(() => { loadMeta(); search(); });
+  // Défilement infini : la suite se charge en approchant du bas
+  let sentinel;
+  onMount(() => {
+    loadMeta();
+    search();
+    const io = new IntersectionObserver((e) => { if (e[0].isIntersecting && items.length < total) search(true); }, { rootMargin: '300px' });
+    if (sentinel) io.observe(sentinel);
+    return () => io.disconnect();
+  });
   let t;
   const onq = () => { clearTimeout(t); t = setTimeout(() => search(), 220); };
+  const setFilter = (fn) => { fn(); search(); };
 
-  async function addFolder(path) {
+  // ---------------------------------------------------------------- Dossiers
+  function addFolder(path) {
     picking = false;
-    await act(() => docs.save('folders', { path, category: cats.find((c) => c.kind === 'music')?.name || 'Musique', recursive: true, enabled: true }), 'Dossier ajouté : indexation en cours…');
+    newFolder = { path, category: cats.find((c) => c.kind === 'music')?.name || 'Musique', recursive: true };
+  }
+  async function createFolder() {
+    const f = newFolder;
+    newFolder = null;
+    await act(() => docs.save('folders', { ...f, enabled: true }), 'Dossier ajouté : indexation en cours…');
     await loadMeta();
     setTimeout(() => { loadMeta(); search(); }, 3000);
   }
   async function saveFolder(f) {
-    await act(() => docs.save('folders', f));
+    await act(() => docs.save('folders', f), 'Dossier à jour');
+    await loadMeta();
+    search();
   }
   async function removeFolder(f) {
-    if (!confirm(`Retirer « ${f.path} » de la bibliothèque ? (les fichiers ne sont pas supprimés du disque)`)) return;
+    if (!confirm(`Retirer « ${f.path} » de la bibliothèque ? Ses titres seront marqués manquants (les fichiers ne sont pas supprimés du disque).`)) return;
     await act(() => docs.remove('folders', f.id));
-    loadMeta();
+    await loadMeta();
+    search();
   }
   async function scan() {
-    const r = await act(() => post('/library/scan'));
+    const r = await act(() => post('/library/scan'), 'Réindexation terminée');
     if (r) { await loadMeta(); search(); }
   }
+
+  // ---------------------------------------------------------------- Titres
   async function setCat(tr, c) {
     tr.category = c;
     await act(() => patch(`/tracks/${tr.id}`, { category: c }));
+    loadMeta();
   }
   async function toggle(tr) {
     tr.enabled = !tr.enabled;
-    await act(() => patch(`/tracks/${tr.id}`, { enabled: tr.enabled }));
+    await act(() => patch(`/tracks/${tr.id}`, { enabled: tr.enabled }), tr.enabled ? 'Réintégré dans la rotation' : 'Exclu de la rotation');
   }
   const play = (tr, mode) => act(() => post('/player/play', { track_id: tr.id, mode }), mode === 'now' ? 'À l’antenne' : mode === 'next' ? 'Joué juste après' : 'Ajouté à la file');
+
+  // ---------------------------------------------------------------- Sélection multiple
+  function pick(e, tr, i) {
+    const s = new Set(selected);
+    if (e.shiftKey && lastClicked !== null) {
+      const [a, b] = [Math.min(lastClicked, i), Math.max(lastClicked, i)];
+      const on = !s.has(tr.id);
+      for (let k = a; k <= b; k++) on ? s.add(items[k].id) : s.delete(items[k].id);
+    } else if (s.has(tr.id)) s.delete(tr.id);
+    else s.add(tr.id);
+    lastClicked = i;
+    selected = s;
+  }
+  const allShown = $derived(items.length > 0 && items.every((x) => selected.has(x.id)));
+  const toggleAll = () => (selected = allShown ? new Set() : new Set(items.map((x) => x.id)));
+  async function bulk(body, msg) {
+    const ids = [...selected];
+    await act(() => post('/tracks/bulk', { ids, ...body }), `${ids.length} titre(s) : ${msg}`);
+    for (const tr of items) {
+      if (!selected.has(tr.id)) continue;
+      if (body.category !== undefined) tr.category = body.category;
+      if (body.enabled !== undefined) tr.enabled = body.enabled;
+    }
+    loadMeta();
+  }
+  async function bulkQueue(mode) {
+    const list = items.filter((x) => selected.has(x.id));
+    const ordered = mode === 'next' ? [...list].reverse() : list;
+    for (const tr of ordered) await post('/player/play', { track_id: tr.id, mode });
+    toast(`${list.length} titre(s) ${mode === 'next' ? 'joués juste après' : 'ajoutés à la file'}`);
+  }
 
   async function saveCat() {
     await act(() => docs.save('categories', catEdit), 'Catégorie enregistrée');
@@ -70,128 +142,180 @@
     await act(() => patch(`/tracks/${d.id}`, { title: d.title, artist: d.artist, album: d.album, genre: d.genre, category: d.category, cue_in: +d.cue_in, cue_out: +d.cue_out, mix_point: +d.mix_point }), 'Enregistré');
     detail = null;
     search();
+    loadMeta();
   }
-  const count = (name) => stats?.categories.find((c) => c.name === name)?.count || 0;
+  const sub = (tr) => [tr.artist, tr.album, tr.play_count ? `${tr.play_count}× · ${tr.last_played?.slice(5, 16).replace('T', ' ')}` : 'jamais diffusé', tr.analyzed && tr.loudness != null ? `${tr.loudness.toFixed(1)} LUFS` : ''].filter(Boolean).join(' · ');
 </script>
 
-<div class="page">
+<div class="page lib">
   <div class="page-head">
     <div>
       <h1>Bibliothèque</h1>
-      <p>Vos dossiers sont surveillés : les nouveaux fichiers sont indexés et analysés tout seuls (volume perçu, silences, forme d'onde). Un fichier disparu n'est jamais oublié : ses réglages reviennent avec lui.</p>
+      <p>Vos dossiers sont surveillés : les nouveaux fichiers sont indexés et analysés tout seuls. Un fichier disparu n'est jamais oublié : ses réglages reviennent avec lui.</p>
     </div>
     {#if stats}
-      <div class="row right wrap">
-        <span class="chip">{stats.total} titres</span>
-        <span class="chip">{fmtDur(stats.duration, true)}</span>
-        <span class="chip" class:ok={stats.analyzed >= stats.total}>{stats.analyzed}/{stats.total} analysés</span>
-        {#if stats.missing}<button class="chip warn" onclick={() => { onlyMissing = !onlyMissing; search(); }}>{stats.missing} manquants</button>{/if}
+      <div class="row right wrap stats">
+        <span class="chip">{stats.total} titres · {fmtDur(stats.duration, true)}</span>
+        {#if stats.analyzed < stats.total}<button class="chip" onclick={() => setFilter(() => (status = 'pending'))}>{stats.total - stats.analyzed} à analyser</button>{/if}
+        {#if stats.missing}<button class="chip warn" onclick={() => setFilter(() => (status = 'missing'))}>{stats.missing} manquants</button>{/if}
         {#if live.status?.scanning}<span class="chip accent"><span class="dot pulse"></span> indexation…</span>{/if}
       </div>
     {/if}
   </div>
 
-  <div class="split">
-    <div class="col">
-      <div class="panel">
-        <div class="row panel-title"><h3 style="margin:0"><Icon name="folder" size={16} /> Dossiers</h3>
-          <button class="right" onclick={scan} title="Réindexer maintenant"><Icon name="refresh" size={14} /></button>
-          <button class="primary" onclick={() => (picking = true)}><Icon name="plus" size={14} /> Ajouter</button>
-        </div>
-        <div class="card-list">
-          {#each folders as f (f.id)}
-            <div class="folder">
-              <div class="mono small ellipsis" title={f.path}>{f.path}</div>
-              <div class="row wrap">
-                <select bind:value={f.category} onchange={() => saveFolder(f)} class="small">
-                  {#each cats as c}<option value={c.name}>{c.name}</option>{/each}
-                </select>
-                <label class="check tiny"><input type="checkbox" bind:checked={f.recursive} onchange={() => saveFolder(f)} /> sous-dossiers</label>
-                <button class="ghost icon danger right" onclick={() => removeFolder(f)} title="Retirer"><Icon name="x" size={14} /></button>
-              </div>
-            </div>
-          {:else}
-            <div class="empty small">Ajoutez votre premier dossier de musique, de jingles ou de pubs.</div>
-          {/each}
-        </div>
-      </div>
-      <div class="panel">
-        <div class="row panel-title"><h3 style="margin:0">Catégories</h3>
-          <button class="right" onclick={() => (catEdit = { name: '', color: PALETTE[cats.length % PALETTE.length], kind: 'music' })}><Icon name="plus" size={14} /></button>
-        </div>
-        <div class="card-list">
-          <button class="item-card" class:sel={cat === ''} onclick={() => { cat = ''; search(); }}>
-            <span class="grow">Tout</span><span class="muted small num">{stats?.total || 0}</span>
-          </button>
-          {#each cats as c (c.id)}
-            <div class="row" style="gap:4px">
-              <button class="item-card" class:sel={cat === c.name} onclick={() => { cat = c.name; search(); }}>
-                <span class="swatch" style="background:{c.color}"></span>
-                <span class="grow">{c.name} <span class="tiny muted">· {KIND_LABEL[c.kind]}</span></span>
-                <span class="muted small num">{count(c.name)}</span>
-              </button>
-              <button class="ghost icon" onclick={() => (catEdit = { ...c })}><Icon name="edit" size={14} /></button>
-            </div>
-          {/each}
-        </div>
-      </div>
-    </div>
+  <!-- Barre d'outils : recherche, filtres, dossiers -->
+  <div class="toolbar">
+    <div class="search"><Icon name="search" size={16} /><input placeholder="Titre, artiste, album, fichier…" bind:value={q} oninput={onq} />
+      {#if q}<button class="ghost icon" onclick={() => { q = ''; search(); }}><Icon name="x" size={13} /></button>{/if}</div>
 
-    <div class="panel tracks">
-      <div class="row wrap" style="margin-bottom:10px">
-        <div class="search grow"><Icon name="search" size={16} /><input class="grow" placeholder="Titre, artiste, album, fichier…" bind:value={q} oninput={onq} /></div>
-        <select bind:value={sort} onchange={() => search()}>
-          <option value="title">Titre</option><option value="artist">Artiste</option><option value="recent">Ajout récent</option>
-          <option value="played">Dernière diffusion</option><option value="duration">Durée</option>
-        </select>
-        <span class="muted small">{total} résultat(s)</span>
+    <Dropdown width={280} btnClass={activeFilters ? 'on-filter' : ''}>
+      {#snippet trigger()}<Icon name="log" size={14} /> Filtres{#if activeFilters} <span class="badge">{activeFilters}</span>{/if} ▾{/snippet}
+      {#snippet children(close)}
+        <div class="dd-label">Afficher</div>
+        {#each STATUSES as [v, l]}<button class="dd-item" class:on={status === v} onclick={() => { close(); setFilter(() => (status = v)); }}>{l}</button>{/each}
+        <div class="dd-sep"></div>
+        <div class="dd-label">Trier par</div>
+        {#each SORTS as [v, l]}<button class="dd-item" class:on={sort === v} onclick={() => { close(); setFilter(() => (sort = v)); }}>{l}</button>{/each}
+        {#if folders.length > 1}
+          <div class="dd-sep"></div>
+          <div class="dd-label">Dossier</div>
+          <button class="dd-item" class:on={!folder} onclick={() => { close(); setFilter(() => (folder = '')); }}>Tous les dossiers</button>
+          {#each folders as f}<button class="dd-item" class:on={folder === f.id} title={f.path} onclick={() => { close(); setFilter(() => (folder = f.id)); }}><span class="ellipsis">{basename(f.path) || f.path}</span></button>{/each}
+        {/if}
+        {#if activeFilters}<div class="dd-sep"></div><button class="dd-item" onclick={() => { close(); setFilter(() => { status = ''; folder = ''; sort = 'title'; }); }}><Icon name="x" size={13} /> Tout réinitialiser</button>{/if}
+      {/snippet}
+    </Dropdown>
+
+    <Dropdown width={420} align="right">
+      {#snippet trigger()}<Icon name="folder" size={14} /> Dossiers <span class="badge">{folders.length}</span> ▾{/snippet}
+      {#snippet children(close)}
+        <div class="row" style="padding:4px 4px 8px">
+          <b class="grow">Dossiers surveillés</b>
+          <button class="small" onclick={scan} title="Réindexer maintenant"><Icon name="refresh" size={13} /></button>
+          <button class="small primary" onclick={() => { close(); picking = true; }}><Icon name="plus" size={13} /> Ajouter</button>
+        </div>
+        {#each folders as f (f.id)}
+          <div class="folder">
+            <div class="row" style="gap:6px">
+              <span class="mono small ellipsis grow" title={f.path}>{f.path}</span>
+              <span class="tiny muted">{folderCount(f.id)} titres</span>
+            </div>
+            <div class="row" style="gap:6px">
+              <select bind:value={f.category} onchange={() => saveFolder(f)} class="small" title="Catégorie de tous les titres de ce dossier">
+                {#each cats as c}<option value={c.name}>{c.name}</option>{/each}
+              </select>
+              <label class="check tiny"><input type="checkbox" bind:checked={f.recursive} onchange={() => saveFolder(f)} /> sous-dossiers</label>
+              <button class="ghost icon right" title="N'afficher que ce dossier" onclick={() => { close(); setFilter(() => (folder = f.id)); }}><Icon name="eye" size={13} /></button>
+              <button class="ghost icon danger" onclick={() => removeFolder(f)} title="Retirer"><Icon name="x" size={13} /></button>
+            </div>
+          </div>
+        {:else}
+          <div class="empty small">Ajoutez votre premier dossier de musique, de jingles ou de pubs.</div>
+        {/each}
+      {/snippet}
+    </Dropdown>
+    <span class="muted small count">{total} résultat(s)</span>
+  </div>
+
+  <!-- Catégories : une rangée de puces qui défile, jamais plus large que l'écran -->
+  <div class="cats">
+    <button class="cat" class:on={cat === ''} onclick={() => setFilter(() => (cat = ''))}>Tout <span class="n">{stats?.total || 0}</span></button>
+    {#each cats as c (c.id)}
+      <button class="cat" class:on={cat === c.name} style="--c:{c.color}" onclick={() => setFilter(() => (cat = c.name))}
+        ondblclick={() => (catEdit = { ...c })} title="Double-clic : modifier">
+        <span class="dot" style="background:{c.color}"></span>{c.name} <span class="n">{count(c.name)}</span>
+      </button>
+    {/each}
+    <button class="cat ghost" onclick={() => (catEdit = { name: '', color: PALETTE[cats.length % PALETTE.length], kind: 'music' })} title="Nouvelle catégorie"><Icon name="plus" size={13} /></button>
+    {#if cat && catOf(cat)}<button class="cat ghost" onclick={() => (catEdit = { ...catOf(cat) })} title="Modifier cette catégorie"><Icon name="edit" size={13} /></button>{/if}
+  </div>
+
+  <div class="panel tracks">
+    {#if selected.size}
+      <div class="bulk">
+        <b>{selected.size} sélectionné(s)</b>
+        <Dropdown width={220}>
+          {#snippet trigger()}Catégorie ▾{/snippet}
+          {#snippet children(close)}
+            {#each cats as c}<button class="dd-item" onclick={() => { close(); bulk({ category: c.name }, `catégorie « ${c.name} »`); }}><span class="dot" style="background:{c.color}"></span>{c.name}</button>{/each}
+            <button class="dd-item" onclick={() => { close(); bulk({ category: '' }, 'sans catégorie'); }}>— Aucune</button>
+          {/snippet}
+        </Dropdown>
+        <button class="small" onclick={() => bulkQueue('queue')}><Icon name="plus" size={13} /> File</button>
+        <button class="small" onclick={() => bulkQueue('next')}><Icon name="next" size={13} /> Ensuite</button>
+        <button class="small" onclick={() => bulk({ enabled: false }, 'exclus de la rotation')}>Exclure</button>
+        <button class="small" onclick={() => bulk({ enabled: true }, 'réintégrés')}>Réintégrer</button>
+        <button class="ghost small right" onclick={() => (selected = new Set())}><Icon name="x" size={13} /> Annuler</button>
       </div>
-      <div class="scroll">
-        <table class="list">
-          <thead><tr><th></th><th>Titre</th><th>Catégorie</th><th>Durée</th><th>Volume</th><th>Diffusé</th><th></th></tr></thead>
-          <tbody>
-            {#each items as tr (tr.id)}
-              <tr class:off={!tr.enabled || tr.missing}>
-                <td style="width:96px">
-                  <div class="row" style="gap:0">
-                    <button class="ghost icon" title="Jouer maintenant" onclick={() => play(tr, 'now')}><Icon name="play" size={14} /></button>
-                    <button class="ghost icon" title="Jouer ensuite" onclick={() => play(tr, 'next')}><Icon name="next" size={14} /></button>
-                    <button class="ghost icon" title="Ajouter à la file" onclick={() => play(tr, 'queue')}><Icon name="plus" size={14} /></button>
-                  </div>
-                </td>
-                <td style="max-width:340px">
-                  <div class="ellipsis"><b>{tr.title}</b></div>
-                  <div class="ellipsis small muted">{tr.artist}{tr.album ? ' · ' + tr.album : ''}</div>
-                </td>
-                <td>
-                  <select class="small" value={tr.category} onchange={(e) => setCat(tr, e.currentTarget.value)}>
-                    <option value="">—</option>
-                    {#each cats as c}<option value={c.name}>{c.name}</option>{/each}
-                  </select>
-                </td>
-                <td class="num small">{fmtDur(tr.duration)}</td>
-                <td class="num small muted">
-                  {#if tr.missing}<span class="chip warn">manquant</span>
-                  {:else if tr.analyzed}{tr.loudness != null ? tr.loudness.toFixed(1) + ' LUFS' : '✓'}
-                  {:else}<span class="tiny">analyse…</span>{/if}
-                </td>
-                <td class="small muted">{tr.play_count ? `${tr.play_count}× · ${tr.last_played?.slice(5, 16).replace('T', ' ')}` : 'jamais'}</td>
-                <td style="width:70px">
-                  <button class="ghost icon" title={tr.enabled ? 'Exclure de la rotation' : 'Réintégrer'} onclick={() => toggle(tr)}><Icon name={tr.enabled ? 'eye' : 'x'} size={14} /></button>
-                  <button class="ghost icon" title="Détails" onclick={() => (detail = { ...tr })}><Icon name="edit" size={14} /></button>
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-        {#if items.length < total}<div class="center" style="padding:12px"><button onclick={() => search(true)}>Afficher plus</button></div>{/if}
-        {#if !items.length}<div class="empty">Aucun titre. Ajoutez un dossier à gauche.</div>{/if}
-      </div>
+    {/if}
+    <div class="scroll">
+      {#if items.length}
+        <div class="head">
+          <label class="check" title="Tout sélectionner"><input type="checkbox" checked={allShown} onchange={toggleAll} /></label>
+          <span></span><span>Titre</span><span class="hide-sm">Catégorie</span><span class="r">Durée</span><span></span>
+        </div>
+      {/if}
+      {#each items as tr, i (tr.id)}
+        {@const c = catOf(tr.category)}
+        <div class="trk" class:off={!tr.enabled || tr.missing} class:sel={selected.has(tr.id)} ondblclick={() => (detail = { ...tr })} role="row" tabindex="-1">
+          <label class="check"><input type="checkbox" checked={selected.has(tr.id)} onclick={(e) => pick(e, tr, i)} /></label>
+          <button class="ghost icon playbtn" title="Ajouter à la file (double-clic sur la ligne : détails)" onclick={() => play(tr, 'queue')}><Icon name="plus" size={14} /></button>
+          <div class="info">
+            <div class="ellipsis"><b>{tr.title || basename(tr.path)}</b>
+              {#if tr.missing}<span class="chip warn tiny">manquant</span>{:else if !tr.enabled}<span class="chip tiny">exclu</span>{:else if !tr.analyzed}<span class="tiny muted"> · analyse…</span>{/if}</div>
+            <div class="ellipsis tiny muted">{sub(tr)}</div>
+          </div>
+          <Dropdown width={220} btnClass="ghost catbtn hide-sm" title="Changer la catégorie">
+            {#snippet trigger()}<span class="dot" style="background:{c?.color || 'var(--line)'}"></span><span class="ellipsis">{tr.category || '—'}</span>{/snippet}
+            {#snippet children(close)}
+              {#each cats as k}<button class="dd-item" class:on={tr.category === k.name} onclick={() => { close(); setCat(tr, k.name); }}><span class="dot" style="background:{k.color}"></span>{k.name}</button>{/each}
+              <button class="dd-item" onclick={() => { close(); setCat(tr, ''); }}>— Aucune</button>
+            {/snippet}
+          </Dropdown>
+          <span class="num small r">{fmtDur(tr.duration)}</span>
+          <Dropdown width={230} align="right" btnClass="ghost icon" title="Actions">
+            {#snippet trigger()}<span class="dots">⋯</span>{/snippet}
+            {#snippet children(close)}
+              <button class="dd-item" onclick={() => { close(); play(tr, 'now'); }}><Icon name="play" size={14} /> Jouer maintenant</button>
+              <button class="dd-item" onclick={() => { close(); play(tr, 'next'); }}><Icon name="next" size={14} /> Jouer juste après</button>
+              <button class="dd-item" onclick={() => { close(); play(tr, 'queue'); }}><Icon name="plus" size={14} /> Ajouter à la file</button>
+              <div class="dd-sep"></div>
+              <button class="dd-item" onclick={() => { close(); detail = { ...tr }; }}><Icon name="edit" size={14} /> Détails et calage…</button>
+              <button class="dd-item" onclick={() => { close(); toggle(tr); }}><Icon name={tr.enabled ? 'x' : 'check'} size={14} /> {tr.enabled ? 'Exclure de la rotation' : 'Réintégrer dans la rotation'}</button>
+              <button class="dd-item" onclick={() => { close(); act(() => post(`/tracks/${tr.id}/reanalyze`), 'Nouvelle analyse programmée'); }}><Icon name="refresh" size={14} /> Réanalyser</button>
+              <div class="dd-sep"></div>
+              <div class="dd-label mono" style="text-transform:none;white-space:normal;word-break:break-all">{tr.path}</div>
+            {/snippet}
+          </Dropdown>
+        </div>
+      {/each}
+      <div bind:this={sentinel} class="sentinel">{#if loading && items.length}<span class="tiny muted">Chargement…</span>{/if}</div>
+      {#if !items.length && !loading}
+        <div class="empty">{q || cat || status || folder ? 'Aucun titre ne correspond.' : 'Aucun titre. Ajoutez un dossier (bouton « Dossiers » ci-dessus).'}</div>
+      {/if}
     </div>
+    {#if items.length}<div class="tiny muted foot">Maj + clic : sélectionner une plage · double-clic : détails · {items.length} affiché(s) sur {total}</div>{/if}
   </div>
 </div>
 
 {#if picking}<FilePicker mode="dir" onclose={() => (picking = false)} onpick={addFolder} />{/if}
+
+{#if newFolder}
+  <Modal title="Ajouter un dossier" onclose={() => (newFolder = null)} width={460}>
+    <div class="mono tiny muted ellipsis" title={newFolder.path}>{newFolder.path}</div>
+    <label class="field"><span>Catégorie des fichiers</span>
+      <select bind:value={newFolder.category}>
+        {#each cats as c}<option value={c.name}>{c.name}</option>{/each}
+      </select>
+      <small>Appliquée aux titres de ce dossier. Vous pourrez la changer plus tard : elle suivra.</small>
+    </label>
+    <label class="check"><input type="checkbox" bind:checked={newFolder.recursive} /> inclure les sous-dossiers</label>
+    <div class="row">
+      <button class="right" onclick={() => (newFolder = null)}>Annuler</button>
+      <button class="primary" onclick={createFolder}>Ajouter</button>
+    </div>
+  </Modal>
+{/if}
 
 {#if catEdit}
   <Modal title={catEdit.id ? 'Modifier la catégorie' : 'Nouvelle catégorie'} onclose={() => (catEdit = null)} width={420}>
@@ -219,6 +343,10 @@
       <label class="field"><span>Artiste</span><input bind:value={detail.artist} /></label>
       <label class="field"><span>Album</span><input bind:value={detail.album} /></label>
       <label class="field"><span>Genre</span><input bind:value={detail.genre} /></label>
+      <label class="field"><span>Catégorie</span>
+        <select bind:value={detail.category}><option value="">—</option>{#each cats as c}<option value={c.name}>{c.name}</option>{/each}</select></label>
+      <div class="field"><span>Infos</span>
+        <small>{fmtDur(detail.duration)} · {detail.loudness != null ? detail.loudness.toFixed(1) + ' LUFS' : 'pas encore analysé'} · {detail.play_count ? `${detail.play_count} diffusion(s), dernière le ${detail.last_played?.slice(0, 16).replace('T', ' à ')}` : 'jamais diffusé'}</small></div>
     </div>
     <div class="label">Points de calage (secondes) — détectés automatiquement</div>
     <div class="grid3">
@@ -234,11 +362,40 @@
 {/if}
 
 <style>
-  .folder { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--bg); }
-  .tracks { min-height: 60vh; display: flex; flex-direction: column; }
-  .scroll { overflow: auto; max-height: calc(100vh - 250px); }
-  .search { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: calc(var(--radius) * .7); padding-left: 10px; background: var(--bg); }
-  .search input { border: 0; background: transparent; outline: none; }
-  tr.off td { opacity: .45; }
-  td select { max-width: 140px; }
+  .stats { gap: 6px; }
+  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .search { flex: 1 1 260px; min-width: 0; display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: calc(var(--radius) * .7); padding-left: 10px; background: var(--bg); }
+  .search input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; }
+  .badge { background: var(--accent); color: var(--bg); border-radius: 9px; padding: 0 6px; font-size: .7rem; font-weight: 700; }
+  :global(button.on-filter) { border-color: var(--accent); color: var(--accent); }
+  .count { margin-left: auto; }
+  .cats { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; scrollbar-width: thin; }
+  .cat { flex: none; gap: 6px; border-radius: 999px; padding: 4px 12px; font-size: .85rem; }
+  .cat.on { border-color: var(--c, var(--accent)); background: color-mix(in srgb, var(--c, var(--accent)) 18%, transparent); }
+  .cat .n { opacity: .6; font-size: .75rem; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; display: inline-block; }
+  .folder { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; background: var(--bg); }
+  .tracks { display: flex; flex-direction: column; padding: 0; overflow: hidden; container-type: inline-size; }
+  .scroll { overflow-y: auto; overflow-x: hidden; max-height: calc(100vh - 300px); }
+  .bulk { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 8px 12px; background: rgba(var(--accent-rgb), .12); border-bottom: 1px solid var(--accent); }
+  /* une ligne par titre : jamais plus large que la zone, les infos secondaires vont en dessous */
+  .head, .trk { display: grid; grid-template-columns: 26px 30px minmax(0, 1fr) minmax(90px, 160px) 52px 32px; gap: 8px; align-items: center; padding: 0 12px; }
+  .head { position: sticky; top: 0; z-index: 2; background: var(--bg-2); font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-2); height: 32px; border-bottom: 1px solid var(--line); }
+  .trk { min-height: 48px; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+  .trk:hover { background: color-mix(in srgb, var(--bg-3) 60%, transparent); }
+  .trk.sel { background: rgba(var(--accent-rgb), .08); }
+  .trk.off .info, .trk.off .r { opacity: .45; }
+  .info { min-width: 0; }
+  .r { text-align: right; }
+  .playbtn { opacity: .35; }
+  .trk:hover .playbtn { opacity: 1; }
+  .check { display: grid; place-items: center; }
+  :global(.catbtn) { justify-content: flex-start; gap: 6px; min-width: 0; max-width: 100%; font-size: .8rem; padding: 4px 8px; overflow: hidden; }
+  .dots { font-size: 1.1rem; line-height: 1; letter-spacing: 1px; }
+  .sentinel { height: 30px; display: grid; place-items: center; }
+  .foot { padding: 6px 12px; border-top: 1px solid var(--line); }
+  @container (max-width: 560px) {
+    .head, .trk { grid-template-columns: 26px 30px minmax(0, 1fr) 46px 32px; }
+    .hide-sm, :global(.catbtn) { display: none; }
+  }
 </style>

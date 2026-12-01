@@ -9,7 +9,7 @@ use parking_lot::RwLock;
 use rusqlite::params;
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 
 #[derive(Serialize, Clone, Debug)]
@@ -30,6 +30,10 @@ pub struct App {
     pub local_output: Arc<AtomicBool>,
     pub scanning: AtomicBool,
     pub started_at: i64,
+    /// Extinction programmée (horodatage en ms, 0 = aucune) et jeton
+    /// d'annulation : incrémenter `shutdown_gen` annule le compte à rebours.
+    pub shutdown_at: AtomicI64,
+    pub shutdown_gen: AtomicU64,
 }
 
 impl App {
@@ -47,6 +51,8 @@ impl App {
             notices,
             scanning: AtomicBool::new(false),
             started_at: chrono::Utc::now().timestamp_millis(),
+            shutdown_at: AtomicI64::new(0),
+            shutdown_gen: AtomicU64::new(0),
         })
     }
 

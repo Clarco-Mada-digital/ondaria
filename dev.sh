@@ -7,6 +7,7 @@
 #   ./dev.sh demo       crée une radio de démo 100 % libre (musique, jingles, pubs, journal…)
 #   ./dev.sh icecast    lance un faux serveur Icecast sur le port 8000 (mot de passe : hackme)
 #   ./dev.sh test       lance les tests
+#   ./dev.sh pack       fabrique les installateurs possibles sur cette machine
 #   ./dev.sh reset      efface les données de développement
 #   ./dev.sh release 0.2.0   publie une nouvelle version (installateurs Windows, Mac, Linux)
 set -euo pipefail
@@ -70,16 +71,25 @@ case "$1" in
     echo "Version actuelle : $(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)  →  nouvelle : $V"
     echo "Les dernières modifications depuis la version précédente :"
     git log --oneline "$(git describe --tags --abbrev=0 2>/dev/null || git rev-list --max-parents=0 HEAD)"..HEAD | head -20
+    if [[ -f "notes/v$V.md" ]]; then
+      echo "Note de version : notes/v$V.md ✓"
+    else
+      echo "⚠ Pas de note de version (notes/v$V.md) : GitHub listera simplement les changements."
+    fi
     read -r -p "Publier Ondaria $V ? GitHub va compiler et mettre en ligne les installateurs. [o/N] " r
     [[ "$r" == o* ]] || { echo "Annulé."; exit 0; }
     sed -i.bak "0,/^version = \".*\"/s//version = \"$V\"/" Cargo.toml && rm -f Cargo.toml.bak
     (cd ui && npm version "$V" --no-git-tag-version --allow-same-version >/dev/null)
     cargo update -p ondaria --offline -q 2>/dev/null || cargo generate-lockfile -q
     git add Cargo.toml Cargo.lock ui/package.json ui/package-lock.json
-    git commit -q -m "Version $V"
+    # (première version : le numéro peut être déjà le bon, rien à valider)
+    git diff --cached --quiet || git commit -q -m "Version $V"
     git tag -a "v$V" -m "Ondaria $V"
     git push -q origin main "v$V"
     echo "✓ Version $V envoyée. Suivi de la compilation : https://github.com/$(git remote get-url origin | sed -E 's#.*github.com[:/](.*)\.git#\1#')/actions"
+    ;;
+  pack)
+    exec ./packaging/pack.sh "${@:2}"
     ;;
   reset)
     read -r -p "Effacer $DATA ? [o/N] " r && [[ "$r" == o* ]] && rm -rf "$DATA" && echo "Effacé."

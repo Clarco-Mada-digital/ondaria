@@ -10,7 +10,7 @@
 
   const TABS = [
     { id: 'semaine', label: 'Semaine', icon: 'calendar', desc: 'La grille : quelle horloge musicale tourne à quel moment.' },
-    { id: 'emissions', label: 'Émissions', icon: 'clock', desc: 'Les rendez-vous à heure fixe : journal, chronique, émission enregistrée…' },
+    { id: 'emissions', label: 'Automatisations', icon: 'clock', desc: 'Les rendez-vous à heure fixe : ouverture et fermeture de l’antenne, journal, chronique, émission enregistrée…' },
     { id: 'sources', label: 'Sources', icon: 'folder', desc: 'Les dossiers intelligents : par date dans le nom du fichier, par numéro d’épisode, au hasard, podcast RSS…' },
     { id: 'rotation', label: 'Rotation', icon: 'shuffle', desc: 'Comment l’automate choisit la musique : catégories → horloges → grille, et les règles anti-répétition.' },
     { id: 'heure', label: 'Heure', icon: 'clock', desc: 'L’annonce de l’heure : voix de synthèse par défaut, ou vos propres enregistrements.' },

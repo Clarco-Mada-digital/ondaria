@@ -77,3 +77,9 @@ export function hhmmToMin(s) {
 }
 
 export const PALETTE = ['#e8a33d', '#d0574f', '#5fb7a5', '#8f7ad8', '#5c9ee8', '#9be15d', '#ff7aa2', '#c9a96e', '#3fd2e0', '#f0d264'];
+
+/** Catégorie donnée automatiquement selon le type (même règle que le serveur). */
+const AUTO_CAT = { music: 'Musique', jingle: 'Jingles', spot: 'Pubs', show: 'Émissions', voice: 'Voix & annonces', other: 'Divers' };
+export function autoCategory(cats, kind) {
+  return (cats || []).find((c) => c.kind === kind)?.name || AUTO_CAT[kind] || 'Divers';
+}

@@ -7,7 +7,7 @@
   import Guide from './components/Guide.svelte';
   import ShortcutsHelp from './components/ShortcutsHelp.svelte';
   import { actionFor, comboOf, typing, keyOf } from './lib/shortcuts.svelte.js';
-  import { post, act } from './lib/api.svelte.js';
+  import { post, act, savedFile } from './lib/api.svelte.js';
   import OnAir from './pages/OnAir.svelte';
   import Library from './pages/Library.svelte';
   import Programming from './pages/Programming.svelte';
@@ -16,6 +16,7 @@
   import Access from './pages/Access.svelte';
   import Settings from './pages/Settings.svelte';
   import Log from './pages/Log.svelte';
+  import Studio from './pages/Studio.svelte';
   import { fmtDur, fmtTime } from './lib/util.js';
 
   const NAV = [
@@ -27,6 +28,7 @@
     { id: 'journal', label: 'Journal', icon: 'log', key: '6' },
     { id: 'acces', label: 'Accès distant', icon: 'remote', key: '7' },
     { id: 'reglages', label: 'Réglages', icon: 'settings', key: '8' },
+    { id: 'studio', label: 'Studio voix', icon: 'sparkle', key: '9' },
   ];
 
   let route = $state('antenne');
@@ -39,6 +41,16 @@
   let guideOpen = $state(false);
   let helpOpen = $state(false);
   let listening = $state(false);
+  // Nouvelle version disponible ? (regardé au démarrage puis toutes les heures)
+  let update = $state(null);
+  const loadUpdate = () => get('/mises-a-jour').then((u) => (update = u)).catch(() => {});
+  // Barre latérale repliée (icônes seules) : choix mémorisé ; sans choix, repliée sur écran moyen
+  const railPref = (() => { try { return localStorage.getItem('ondaria.rail'); } catch { return null; } })();
+  let railMini = $state(railPref ? railPref === 'mini' : typeof window !== 'undefined' && window.innerWidth < 1180);
+  function toggleRail() {
+    railMini = !railMini;
+    try { localStorage.setItem('ondaria.rail', railMini ? 'mini' : 'full'); } catch {}
+  }
   let micHeld = null;
   const desktop = typeof window !== 'undefined' && !!window.ondariaDesktop;
 
@@ -67,6 +79,8 @@
       }
       connectLive();
       ready = true;
+      loadUpdate();
+      setInterval(loadUpdate, 3600 * 1000);
       // Premier lancement : le guide s'ouvre tout seul
       if (!localStorage.getItem('ondaria.guide.vu')) {
         guideOpen = true;
@@ -103,12 +117,16 @@
         case 'pause': return act(() => post('/player/pause', { paused: !st?.snapshot?.paused }));
         case 'micToggle': return act(() => post('/mic', { open: !st?.snapshot?.mic_open }));
         case 'hour': return act(() => post('/annonces/maintenant'));
-        case 'stopCarts': return act(() => post('/player/stop_overlays'));
+        case 'stopCarts':
+          // Échap : d'abord le fond d'antenne (et le programme reprend), sinon les jingles
+          if (st?.snapshot?.bed) return act(() => post('/player/bed/stop', { resume: true }));
+          return act(() => post('/player/stop_overlays'));
         case 'antenna':
           if (st?.on_air === false) return act(() => post('/antenna', { on: true }), 'Antenne lancée');
           if (confirm('Arrêter l’antenne ?')) return act(() => post('/antenna', { on: false }), 'Antenne arrêtée');
           return;
         case 'palette': paletteOpen = !paletteOpen; return;
+        case 'rail': toggleRail(); return;
         case 'guide': guideOpen = true; return;
         case 'help': helpOpen = !helpOpen; return;
         default:
@@ -148,6 +166,8 @@
 
   const st = $derived(live.status);
   const cur = $derived(st?.snapshot?.current);
+  const shutdownLeft = $derived(st?.shutdown_at ? Math.max(0, Math.ceil((st.shutdown_at - clock) / 1000)) : 0);
+  const cancelShutdown = () => act(() => post('/power/cancel'), 'Extinction annulée');
   const streamsOk = $derived((st?.streams || []).filter((s) => s.state === 'connecté').length);
   const streamsAll = $derived((st?.streams || []).filter((s) => s.state !== 'désactivé').length);
   const remaining = $derived(cur ? Math.max(0, (cur.item.cue_out || cur.item.duration) - cur.pos) : 0);
@@ -180,11 +200,14 @@
     </div>
   </div>
 {:else}
-  <div class="shell">
+  <div class="shell" class:mini={railMini}>
     <nav class="rail">
       <div class="brand">
         <svg viewBox="0 0 64 64" width="30" height="30"><path d="M8 34c6 0 6-12 12-12s6 20 12 20 6-28 12-28 6 20 12 20" fill="none" stroke="var(--accent)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" /></svg>
         <span class="brand-name">Ondaria</span>
+        <button class="ghost icon fold" onclick={toggleRail} title={`${railMini ? 'Déplier' : 'Replier'} la barre (${keyOf('rail')})`} aria-label="Replier ou déplier la barre latérale">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d={railMini ? 'M9 6l6 6-6 6' : 'M15 6l-6 6 6 6'} /></svg>
+        </button>
       </div>
       {#each NAV as n}
         <a href={'#/' + n.id} class="nav" class:on={route === n.id} title={`${n.label} (${keyOf('go' + n.key)})`}>
@@ -192,16 +215,26 @@
         </a>
       {/each}
       <div class="rail-foot">
-        <button class="guide-btn" onclick={() => (guideOpen = true)}><Icon name="eye" size={16} /> <span>Guide</span></button>
-        <button class="ghost small palette-btn" onclick={() => (paletteOpen = true)}><Icon name="search" size={15} /> <span>Commandes</span> <kbd>{keyOf('palette')}</kbd></button>
-        <button class="ghost small palette-btn" onclick={() => (helpOpen = true)}><Icon name="key" size={15} /> <span>Raccourcis</span> <kbd>?</kbd></button>
+        {#if update?.available}
+          <a class="update-btn" href="#/reglages?t=majs" title={`Ondaria ${update.latest} est disponible`}><Icon name="download" size={16} /> <span>Mise à jour {update.latest}</span></a>
+        {/if}
+        <button class="guide-btn" onclick={() => (guideOpen = true)} title="Guide"><Icon name="eye" size={16} /> <span>Guide</span></button>
+        <button class="ghost small palette-btn" onclick={() => (paletteOpen = true)} title="Commandes"><Icon name="search" size={15} /> <span>Commandes</span> <kbd>{keyOf('palette')}</kbd></button>
+        <button class="ghost small palette-btn" onclick={() => (helpOpen = true)} title="Raccourcis"><Icon name="key" size={15} /> <span>Raccourcis</span> <kbd>?</kbd></button>
         <div class="tiny muted me">{session.me?.name} · {({ admin: 'Admin', programmer: 'Programmateur', host: 'Animateur', viewer: 'Lecture' })[session.me?.role]}</div>
       </div>
     </nav>
 
     <main>
+      {#if shutdownLeft > 0}
+        <div class="shutdown-bar" role="alert">
+          <Icon name="power" size={16} />
+          <span class="grow">Extinction de l'ordinateur dans <b class="num">{shutdownLeft} s</b></span>
+          <button class="primary" onclick={cancelShutdown}>Annuler l'extinction</button>
+        </div>
+      {/if}
       <header class="topbar">
-        <div class="row grow">
+        <div class="row grow nowrow">
           {#if route !== 'antenne' && cur}
             <button class="ghost mini-now" onclick={() => go('antenne')}>
               <span class="dot pulse" style="color: var(--err)"></span>
@@ -212,7 +245,7 @@
             <span class="label">{st?.station?.name || ''}</span>
           {/if}
         </div>
-        <div class="row">
+        <div class="row chips">
           <span class="chip" class:ok={live.connected} class:err={!live.connected} title="Liaison avec le moteur">
             <span class="dot"></span>{live.connected ? 'Studio' : 'Reconnexion…'}
           </span>
@@ -231,6 +264,14 @@
           <span class="num clock">{fmtTime(clock, true)}</span>
         </div>
       </header>
+      {#if savedFile.path}
+        <div class="saved-bar" role="status">
+          <Icon name="check" size={15} />
+          <span class="grow ellipsis small">Fichier enregistré : <span class="mono">{savedFile.path}</span></span>
+          <button class="small" onclick={() => act(() => post('/desktop/montrer', { path: savedFile.path }))}><Icon name="folder" size={13} /> Ouvrir le dossier</button>
+          <button class="ghost icon" onclick={() => (savedFile.path = '')} aria-label="Fermer"><Icon name="x" size={13} /></button>
+        </div>
+      {/if}
       <section class="content">
         {#if route === 'antenne'}<OnAir />
         {:else if route === 'bibliotheque'}<Library />
@@ -240,6 +281,7 @@
         {:else if route === 'journal'}<Log />
         {:else if route === 'acces'}<Access />
         {:else if route === 'reglages'}<Settings />
+        {:else if route === 'studio'}<Studio />
         {/if}
       </section>
     </main>
@@ -272,7 +314,22 @@
 </div>
 
 <style>
-  .shell { display: grid; grid-template-columns: 220px 1fr; grid-template-rows: 100%; height: 100%; overflow: hidden; }
+  .shell { display: grid; grid-template-columns: 220px 1fr; grid-template-rows: 100%; height: 100%; overflow: hidden; transition: grid-template-columns .18s ease; }
+  .fold { margin-left: auto; color: var(--ink-2); opacity: .6; }
+  .fold:hover { opacity: 1; }
+  /* Barre repliée : icônes seules, les noms en infobulle */
+  .shell.mini { grid-template-columns: 64px 1fr; }
+  .shell.mini .rail { padding: 14px 8px; align-items: stretch; }
+  .shell.mini .brand { flex-direction: column; gap: 8px; padding: 4px 0 14px; }
+  .shell.mini .brand-name, .shell.mini .nav span, .shell.mini .rail-foot span, .shell.mini kbd, .shell.mini .me { display: none; }
+  .shell.mini .fold { margin: 0; }
+  .shell.mini .nav { justify-content: center; padding: 10px 0; }
+  .shell.mini .nav.on::before { left: -8px; }
+  .shell.mini .guide-btn, .shell.mini .palette-btn { justify-content: center; padding: 8px 0; }
+  .shutdown-bar {
+    display: flex; align-items: center; gap: 10px; padding: 8px 14px;
+    background: rgba(232, 163, 61, .12); border-bottom: 1px solid var(--warn);
+  }
   .rail {
     background: var(--bg-2); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 14px 10px; gap: 2px;
     overflow-y: auto;
@@ -288,6 +345,10 @@
   .nav.on { color: var(--ink); background: rgba(var(--accent-rgb), .12); }
   .nav.on::before { content: ''; position: absolute; left: -10px; top: 8px; bottom: 8px; width: 3px; border-radius: 3px; background: var(--accent); }
   .nav.on :global(svg) { color: var(--accent); }
+  .update-btn { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: calc(var(--radius) * .8); text-decoration: none; font-size: .85rem;
+    color: var(--bg); background: var(--accent); font-weight: 650; }
+  .shell.mini .update-btn { justify-content: center; padding: 8px 0; }
+  .shell.mini .update-btn span { display: none; }
   .rail-foot { margin-top: auto; display: flex; flex-direction: column; gap: 8px; padding-top: 12px; }
   .palette-btn { justify-content: flex-start; color: var(--ink-2); }
   .guide-btn { justify-content: flex-start; border-color: rgba(var(--accent-rgb), .45); color: var(--accent); background: rgba(var(--accent-rgb), .08); }
@@ -295,6 +356,10 @@
   .me { padding: 0 10px; }
   main { display: flex; flex-direction: column; min-width: 0; height: 100%; min-height: 0; overflow: hidden; }
   .topbar { display: flex; align-items: center; gap: 12px; padding: 8px 18px; border-bottom: 1px solid var(--line); min-height: 50px; }
+  .nowrow { min-width: 0; }
+  .saved-bar { display: flex; align-items: center; gap: 10px; padding: 6px 14px; background: color-mix(in srgb, var(--ok) 12%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--ok) 50%, transparent); min-width: 0; }
+  .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; min-width: 0; }
+  .chips > * { flex: none; }
   .mini-now { max-width: 520px; gap: 10px; }
   .clock { font-size: 1rem; color: var(--ink); letter-spacing: .04em; }
   .content { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; }
@@ -310,13 +375,19 @@
   .toast.err { border-left-color: var(--err); }
   .toast.info { border-left-color: var(--accent); }
   @keyframes slide { from { transform: translateY(8px); opacity: 0; } }
+  /* Téléphone et tablette en portrait : menu en bas de l'écran */
   @media (max-width: 900px) {
-    .shell { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
-    .rail { order: 2; flex-direction: row; padding: 4px; border-right: 0; border-top: 1px solid var(--line); overflow-x: auto; gap: 0; }
+    .shell, .shell.mini { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+    .rail, .shell.mini .rail { order: 2; flex-direction: row; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); border-right: 0; border-top: 1px solid var(--line); overflow-x: auto; gap: 0; scrollbar-width: none; }
     .brand, .rail-foot { display: none; }
-    .nav { flex-direction: column; gap: 2px; font-size: .62rem; padding: 6px 8px; min-width: 64px; text-align: center; }
+    .nav, .shell.mini .nav { flex-direction: column; gap: 2px; font-size: .62rem; padding: 6px 8px; min-width: 64px; text-align: center; }
+    .shell.mini .nav span { display: block; }
     .nav.on::before { display: none; }
-    .topbar { padding: 6px 10px; }
+    .topbar { padding: 6px 10px; gap: 8px; }
     .clock { display: none; }
+    .mini-now { max-width: 100%; }
+  }
+  @media (max-width: 560px) {
+    .chips :global(.chip:not(.err):not(.warn):not(.accent)) { display: none; }
   }
 </style>

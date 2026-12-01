@@ -1,8 +1,8 @@
 <script>
   // Annonce de l'heure : quand, comment, avec quelle voix ou quels fichiers.
   import { onMount } from 'svelte';
-  import { get, put, post, act, session } from '../../lib/api.svelte.js';
-  import { DAYS, basename, clone } from '../../lib/util.js';
+  import { get, put, post, act, session, docs } from '../../lib/api.svelte.js';
+  import { DAYS, basename, clone, autoCategory } from '../../lib/util.js';
   import { keyOf } from '../../lib/shortcuts.svelte.js';
   import Icon from '../../components/Icon.svelte';
   import FilePicker from '../../components/FilePicker.svelte';
@@ -21,7 +21,12 @@
     t = clone(s.time_announce);
     await loadInfo();
   }
+  let voices = $state([]);
+  let cats = $state([]);
+  let studio = $state(null);
   async function loadInfo() {
+    get('/studio/meta').then((m) => { studio = m; voices = m.voices; }).catch(() => {});
+    docs.list('categories').then((c) => (cats = c)).catch(() => {});
     info = await get('/annonces').catch(() => null);
   }
   onMount(() => {
@@ -114,12 +119,36 @@
         <h3 style="margin:0"><Icon name="wave" size={16} /> Voix de synthèse (par défaut)</h3>
         <label class="check"><input type="checkbox" bind:checked={t.use_voice} onchange={mark} /> Utiliser la voix quand vous n'avez pas fourni de fichier</label>
         <label class="field"><span>Texte</span><input bind:value={t.voice_text} oninput={mark} />
-          <small><b>{'{station}'}</b> = nom de la radio · <b>{'{heure}'}</b> = « 14 heures 30 », « midi », « minuit et quart » · <b>{'{h}'}</b> et <b>{'{m}'}</b> = chiffres seuls</small></label>
+          <small><b>{'{station}'}</b> = nom de la radio · <b>{'{heure}'}</b> = « 14 heures 30 », « midi », « minuit et quart » · <b>{'{h}'}</b> et <b>{'{m}'}</b> = chiffres seuls · <b>{'{date}'}</b>, <b>{'{jour}'}</b> = date du jour (annonces refaites chaque nuit)</small></label>
+        <div class="grid2">
+          <label class="field"><span>Voix</span>
+            <select bind:value={t.voice} onchange={() => { t.speaker = null; mark(); }}>
+              <option value="">Française par défaut (Siwis)</option>
+              {#each voices as v}{#if v.key !== 'fr_FR-siwis-medium'}<option value={v.key}>{v.key}</option>{/if}{/each}
+            </select>
+            <small><a href="#/studio?t=voix">+ d’autres voix…</a></small></label>
+          <label class="field"><span>Vitesse : {Math.round((t.speed || 1) * 100)} %</span><input type="range" min="0.6" max="1.6" step="0.05" bind:value={t.speed} oninput={mark} /></label>
+          <label class="field"><span>Juste avant la voix</span>
+            <select bind:value={t.chime} onchange={mark}>
+              <option value="">Rien</option>
+              {#each studio?.effects || [] as fx}<option value={fx.id}>{fx.label}</option>{/each}
+            </select></label>
+          <label class="field"><span>Fond musical sous la voix</span>
+            <select bind:value={t.bed} onchange={mark}>
+              <option value="">Aucun</option>
+              {#each studio?.styles || [] as st}<option value={'synth:' + st.id}>{st.label}</option>{/each}
+            </select></label>
+          <label class="field"><span>Catégorie dans la bibliothèque</span>
+            <select bind:value={t.category} onchange={mark}>
+              <option value="">Automatique : {autoCategory(cats, 'voice')}</option>
+              {#each cats as c}<option value={c.name}>{c.name}</option>{/each}
+            </select></label>
+        </div>
         <div class="row wrap">
           <button class="primary" onclick={generate} disabled={!canEdit}><Icon name="refresh" size={15} /> Générer les annonces</button>
           <span class="small muted grow">{info?.etat || 'Pas encore générées'}</span>
         </div>
-        <small class="muted">Voix française libre « siwis » (Piper), fonctionne hors ligne. À regénérer si vous changez le texte, les horaires ou le nom de la radio. La première fois, Python 3 et une connexion Internet sont nécessaires.</small>
+        <small class="muted">Voix libres Piper, hors ligne, intégrées à Ondaria (rien à installer). À regénérer si vous changez le texte, la voix, les horaires ou le nom de la radio. La première fois, une connexion Internet est nécessaire pour télécharger la voix.</small>
       </div>
 
       <div class="panel col">

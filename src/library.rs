@@ -110,17 +110,38 @@ pub fn ensure_file(db: &Db, path: &Path, folder: Option<&Folder>) -> Result<i64>
     ensure_file_ex(db, path, folder).map(|r| r.0)
 }
 
+/// Rattache un titre déjà indexé à son dossier et aligne la catégorie héritée.
+/// Une catégorie choisie à la main sur le titre (différente de celle du
+/// dossier d'origine) est conservée.
+fn adopt_existing(db: &Db, id: i64, current_folder: Option<&str>, current_cat: &str, folder: Option<&Folder>) -> Result<()> {
+    let Some(f) = folder else { return Ok(()) };
+    let old_cat = current_folder
+        .and_then(|fid| db.doc_get_typed::<Folder>(K_FOLDERS, fid))
+        .map(|x| x.category)
+        .unwrap_or_default();
+    let inherited = current_cat.is_empty() || current_cat == old_cat;
+    let new_cat = if inherited { f.category.as_str() } else { current_cat };
+    if current_folder == Some(f.id.as_str()) && new_cat == current_cat {
+        return Ok(());
+    }
+    db.with(|c| {
+        c.execute("UPDATE tracks SET folder_id=?2, category=?3 WHERE id=?1", params![id, f.id, new_cat])
+    })?;
+    Ok(())
+}
+
 /// Comme `ensure_file`, et indique si le fichier est nouveau.
 pub fn ensure_file_ex(db: &Db, path: &Path, folder: Option<&Folder>) -> Result<(i64, bool)> {
     let ps = path.to_string_lossy().to_string();
     let (mtime, size) = file_sig(path);
-    let existing: Option<(i64, i64, i64, i64)> = db.with(|c| {
-        c.query_row("SELECT id,mtime,size,missing FROM tracks WHERE path=?1", [&ps], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    let existing: Option<(i64, i64, i64, i64, Option<String>, String)> = db.with(|c| {
+        c.query_row("SELECT id,mtime,size,missing,folder_id,category FROM tracks WHERE path=?1", [&ps], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
         })
         .optional()
     })?;
-    if let Some((id, mt, sz, missing)) = existing {
+    if let Some((id, mt, sz, missing, fid, cat)) = existing {
+        adopt_existing(db, id, fid.as_deref(), &cat, folder)?;
         if mt == mtime && sz == size {
             if missing != 0 {
                 db.with(|c| c.execute("UPDATE tracks SET missing=0 WHERE id=?1", [id]))?;
@@ -147,6 +168,26 @@ pub fn ensure_file_ex(db: &Db, path: &Path, folder: Option<&Folder>) -> Result<(
         )?;
         Ok((c.last_insert_rowid(), true))
     })
+}
+
+/// Change la catégorie d'un dossier et la propage immédiatement aux titres qui
+/// l'héritent encore (catégorie vide ou égale à l'ancienne).
+pub fn reassign_folder_category(db: &Db, folder_id: &str, old_cat: &str, new_cat: &str) -> Result<usize> {
+    if old_cat == new_cat {
+        return Ok(0);
+    }
+    db.with(|c| {
+        c.execute(
+            "UPDATE tracks SET category=?3 WHERE folder_id=?1 AND (category='' OR category=?2)",
+            params![folder_id, old_cat, new_cat],
+        )
+    })
+}
+
+/// Un dossier retiré : ses titres sont détachés et marqués manquants, mais
+/// conservés (réglages, historique) pour le jour où le dossier revient.
+pub fn detach_folder(db: &Db, folder_id: &str) -> Result<usize> {
+    db.with(|c| c.execute("UPDATE tracks SET folder_id=NULL, missing=1 WHERE folder_id=?1", [folder_id]))
 }
 
 #[derive(Serialize, Default, Clone, Debug)]
@@ -253,4 +294,60 @@ pub fn gain_for(loudness: Option<f64>, s: &Settings) -> f32 {
         (Some(l), Some(t)) if l.is_finite() && l > -70.0 => ((t as f64 - l) as f32).clamp(-18.0, s.max_gain_db),
         _ => 0.0,
     }
+}
+
+// ------------------------------------------------------------------ Catégories automatiques
+
+/// La catégorie à donner aux fichiers fabriqués ou récupérés par Ondaria :
+/// celle choisie, sinon la première catégorie du bon type (créée au besoin).
+pub fn category_for(db: &Db, explicit: &str, kind: &crate::models::ItemKind) -> String {
+    use crate::models::{Category, ItemKind, K_CATEGORIES};
+    if !explicit.trim().is_empty() {
+        return explicit.trim().to_string();
+    }
+    let cats: Vec<Category> = db.doc_list_typed(K_CATEGORIES);
+    if let Some(c) = cats.iter().find(|c| &c.kind == kind) {
+        return c.name.clone();
+    }
+    let (name, color) = match kind {
+        ItemKind::Music => ("Musique", "#e8a33d"),
+        ItemKind::Jingle => ("Jingles", "#5fb7a5"),
+        ItemKind::Spot => ("Pubs", "#d0574f"),
+        ItemKind::Show => ("Émissions", "#8f7ad8"),
+        ItemKind::Voice => ("Voix & annonces", "#5c9ee8"),
+        ItemKind::Other => ("Divers", "#c9a96e"),
+    };
+    if !cats.iter().any(|c| c.name == name) {
+        let id = crate::db::new_id();
+        let _ = db.doc_put_typed(K_CATEGORIES, &id, &Category { id: id.clone(), name: name.into(), color: color.into(), kind: kind.clone() }, "automate");
+    }
+    name.into()
+}
+
+/// Donne une catégorie à un fichier (indexé au besoin).
+pub fn set_file_category(db: &Db, path: &Path, cat: &str) -> Result<()> {
+    let id = ensure_file(db, path, None)?;
+    db.with(|c| c.execute("UPDATE tracks SET category=?2 WHERE id=?1", params![id, cat]))?;
+    Ok(())
+}
+
+/// Indexe les fichiers d'un dossier et donne `cat` à ceux qui n'en ont pas encore,
+/// ou qui avaient `old` (changement de catégorie de la source). Retourne le nombre de titres mis à jour.
+pub fn tag_dir(db: &Db, dir: &Path, recursive: bool, cat: &str, old: Option<&str>) -> Result<usize> {
+    if cat.is_empty() || !dir.is_dir() {
+        return Ok(0);
+    }
+    let mut files = vec![];
+    walk(dir, recursive, &mut files);
+    let mut n = 0;
+    for p in &files {
+        let id = ensure_file(db, p, None)?;
+        n += db.with(|c| {
+            c.execute(
+                "UPDATE tracks SET category=?2 WHERE id=?1 AND (category='' OR category=?3) AND category<>?2",
+                params![id, cat, old.unwrap_or("")],
+            )
+        })?;
+    }
+    Ok(n)
 }

@@ -48,6 +48,23 @@ export const docs = {
   remove: (kind, id) => del(`/c/${kind}/${id}`),
 };
 
+/** « Journal » → « Journal (copie) » → « Journal (copie 2) »… */
+export function copyName(n) {
+  const m = (n || '').match(/^(.*) \(copie(?: (\d+))?\)$/);
+  return m ? `${m[1]} (copie ${(+m[2] || 1) + 1})` : `${n || 'Sans nom'} (copie)`;
+}
+
+/** Duplique un document (nouvel identifiant) et l'enregistre aussitôt. `tweak` ajuste la copie. */
+export async function duplicateDoc(kind, obj, tweak) {
+  const { id, remote_status, remote_next, ...copy } = JSON.parse(JSON.stringify(obj));
+  copy.name = copyName(copy.name);
+  tweak?.(copy);
+  return docs.save(kind, copy);
+}
+
+/** Dernier fichier enregistré par la fenêtre de l'application (pour « ouvrir le dossier »). */
+export const savedFile = $state({ path: '' });
+
 /** Téléchargement authentifié (rapports, sauvegardes) */
 export async function download(path, fallbackName) {
   const r = await api(path, { raw: true });
@@ -55,6 +72,19 @@ export async function download(path, fallbackName) {
   const cd = r.headers.get('content-disposition') || '';
   const m = cd.match(/filename="([^"]+)"/);
   const blob = await r.blob();
+  const name = m ? m[1] : fallbackName;
+  // Fenêtre de l'application : elle ne sait pas télécharger, Ondaria enregistre
+  // le fichier lui-même dans « Téléchargements ».
+  if (typeof window !== 'undefined' && window.ondariaDesktop) {
+    const res = await fetch('/api/desktop/enregistrer?name=' + encodeURIComponent(name), {
+      method: 'POST', headers: { Authorization: 'Bearer ' + getToken(), 'Content-Type': 'application/octet-stream' }, body: blob,
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || 'Enregistrement impossible');
+    savedFile.path = j.path;
+    toast(`Enregistré dans ${j.path}`, 'ok', 8000);
+    return j.path;
+  }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = m ? m[1] : fallbackName;

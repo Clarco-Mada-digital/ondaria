@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
-  import { docs, get, post, api, act, toast } from '../../lib/api.svelte.js';
-  import { PALETTE, KIND_LABEL, DAYS, basename, clone } from '../../lib/util.js';
+  import { docs, get, post, api, act, toast, duplicateDoc } from '../../lib/api.svelte.js';
+  import { PALETTE, KIND_LABEL, DAYS, basename, clone, autoCategory } from '../../lib/util.js';
   import Icon from '../../components/Icon.svelte';
   import FilePicker from '../../components/FilePicker.svelte';
 
@@ -10,18 +10,20 @@
   let preview = $state(null);
   let picking = $state(null);
   let patterns = $state([]);
+  let cats = $state([]);
   let dirty = $state(false);
   let uploading = $state(false);
   let dragOver = $state(false);
   let urlsText = $state('');
 
   const MODES = [
-    { id: 'date', icon: 'calendar', label: 'Par date', desc: 'Le fichier dont le nom contient la date du jour de diffusion (ex. journal_2026-12-01.mp3).' },
+    { id: 'date', icon: 'calendar', label: 'Par date', desc: 'Le fichier dont le nom contient la date du jour de diffusion, au début, au milieu ou à la fin (ex. 2026-12-01 - Journal.mp3).' },
     { id: 'sequence', icon: 'log', label: 'Par numéro', desc: 'Épisode 1, puis 2, puis 3… Ondaria se souvient du dernier diffusé, même après un redémarrage.' },
+    { id: 'all', icon: 'log', label: 'Tout le dossier', desc: 'Tous les fichiers du dossier, dans l’ordre, à chaque déclenchement (annonces, jingles, émission en plusieurs parties).' },
     { id: 'random', icon: 'shuffle', label: 'Aléatoire', desc: 'Au hasard, sans jamais répéter avant d’avoir tout diffusé.' },
     { id: 'newest', icon: 'refresh', label: 'Le plus récent', desc: 'Le dernier fichier déposé dans le dossier.' },
-    { id: 'oldest', icon: 'history', label: 'Le plus ancien', desc: 'File d’attente : premier arrivé, premier diffusé.' },
-    { id: 'alphabetical', icon: 'library', label: 'Alphabétique', desc: 'Dans l’ordre des noms de fichiers.' },
+    { id: 'oldest', icon: 'history', label: 'Le plus ancien', desc: 'File d’attente : premier arrivé, premier diffusé, puis le suivant.' },
+    { id: 'alphabetical', icon: 'library', label: 'Alphabétique', desc: 'Un fichier après l’autre, dans l’ordre des noms (et des sous-dossiers).' },
     { id: 'fixed', icon: 'refresh', label: 'Toujours le même', desc: 'Le même fichier à chaque fois (indicatif, générique, rediffusion…).' },
   ];
   const ADVANCE = [
@@ -35,6 +37,39 @@
     { id: 'random', label: 'Un fichier au hasard', desc: 'dans ce dossier' },
     { id: 'fallback', label: 'Un fichier de secours', desc: 'que vous choisissez' },
   ];
+  const PATTERNS = {
+    'AAAA-MM-JJ': 'Année, mois, jour',
+    'JJ-MM-AAAA': 'Jour, mois, année',
+    'MM-JJ-AAAA': 'Mois, jour, année (US)',
+    'AA-MM-JJ': 'Année courte (26-12-01)',
+    'JJ-MM-AA': 'Jour, mois, année courte',
+  };
+  // Anciens formats (« AAAA_MM_JJ », « JJMMAAAA »…) → leur équivalent : seul l'ordre compte désormais.
+  function canon(p) {
+    const q = p.toUpperCase().replace('YYYY', 'AAAA').replace('YY', 'AA').replace('DD', 'JJ');
+    const a = q.indexOf('A'), m = q.indexOf('M'), j = q.indexOf('J');
+    const y = q.includes('AAAA') ? 'AAAA' : 'AA';
+    if (a < m && m < j) return `${y}-MM-JJ`;
+    if (j < m && m < a) return `JJ-MM-${y}`;
+    if (m < j && j < a) return `MM-JJ-${y}`;
+    return p;
+  }
+  const ORDERED = ['sequence', 'alphabetical', 'oldest'];
+  let testName = $state('');
+  let testResult = $state(null);
+  let testTimer;
+  function runTest() {
+    clearTimeout(testTimer);
+    if (!testName.trim()) { testResult = null; return; }
+    testTimer = setTimeout(async () => {
+      const q = new URLSearchParams({ name: testName, patterns: (sel?.date_patterns || []).join(',') });
+      testResult = await get(`/sources/date-test?${q}`).catch(() => null);
+    }, 250);
+  }
+  // « a, a, a, b » → « a ×3 », « b »
+  const group = (files) => files.reduce((acc, f) => { const l = acc[acc.length - 1]; if (l && l.f === f) l.n++; else acc.push({ f, n: 1 }); return acc; }, []);
+  const fmtDate = (d) => d.split('-').reverse().join('/');
+
   const ORIGINS = [
     { id: 'folder', icon: 'folder', label: 'Dossier local' },
     { id: 'urls', icon: 'link', label: 'Liens (YouTube, Facebook…)' },
@@ -44,6 +79,7 @@
   async function load() {
     sources = await docs.list('sources');
     get('/meta').then((m) => (patterns = m.date_patterns));
+    docs.list('categories').then((c) => (cats = c)).catch(() => {});
   }
   onMount(load);
 
@@ -52,24 +88,32 @@
     preview = await get(`/sources/${sel.id}/preview`).catch(() => null);
   }
   function select(s) {
-    sel = clone(s);
+    sel = { link_include: '', link_exclude: '', link_search_in: 'title', link_max_age_days: 0, link_scan: 15, check_every_min: 0, check_from: '', check_until: '', one_per_day: false, category: '', ...clone(s) };
+    linkTest = null;
+    sel.date_patterns = [...new Set((sel.date_patterns || []).map(canon))];
     urlsText = (sel.urls || []).join('\n');
     dirty = false;
     loadPreview();
   }
   function create() {
-    sel = { name: 'Nouvelle source', color: PALETTE[sources.length % PALETTE.length], origin: 'folder', folder: '', urls: [], rss_url: '', rss_keep: 5, recursive: false, mode: 'date', date_patterns: [], date_offset: 0, missing: 'skip', fallback_path: '', sequence_loop: true, kind: 'show', count: 1, advance: 'each_play', advance_every: 3, repeat_each: 1, random_no_repeat: true, fixed_file: '' };
+    sel = { name: 'Nouvelle source', color: PALETTE[sources.length % PALETTE.length], origin: 'folder', folder: '', urls: [], rss_url: '', rss_keep: 5, recursive: false, mode: 'date', date_patterns: [], date_offset: 0, missing: 'skip', fallback_path: '', sequence_loop: true, kind: 'show', count: 1, advance: 'each_play', advance_every: 3, repeat_each: 1, random_no_repeat: true, fixed_file: '', link_include: '', link_exclude: '', link_search_in: 'title', link_max_age_days: 0, link_scan: 15, check_every_min: 0, check_from: '', check_until: '', one_per_day: false };
     urlsText = '';
     preview = null;
     dirty = true;
   }
   async function save() {
     sel.urls = urlsText.split('\n').map((s) => s.trim()).filter(Boolean);
-    const { remote_status, ...data } = sel;
+    const { remote_status, remote_next, ...data } = sel;
     sel = await act(() => docs.save('sources', data), sel.origin === 'folder' ? 'Source enregistrée' : 'Source enregistrée — téléchargement en arrière-plan');
     dirty = false;
     await load();
     loadPreview();
+  }
+  async function duplicate() {
+    sel.urls = urlsText.split('\n').map((s) => s.trim()).filter(Boolean);
+    const c = await act(() => duplicateDoc('sources', sel), 'Copie créée : modifiez-la puis enregistrez');
+    await load();
+    select(c);
   }
   async function remove() {
     if (!confirm(`Supprimer la source « ${sel.name} » ?`)) return;
@@ -80,6 +124,20 @@
   function togglePattern(p) {
     sel.date_patterns = sel.date_patterns.includes(p) ? sel.date_patterns.filter((x) => x !== p) : [...sel.date_patterns, p];
     dirty = true;
+    runTest();
+  }
+  let testing = $state(false);
+  let linkTest = $state(null);
+  async function testLinks() {
+    testing = true;
+    linkTest = null;
+    try {
+      const { remote_status, remote_next, ...data } = sel;
+      data.urls = urlsText.split('\n').map((x) => x.trim()).filter(Boolean);
+      linkTest = await act(() => post('/sources/test-links', data));
+    } finally {
+      testing = false;
+    }
   }
   async function refresh() {
     const r = await act(() => post(`/sources/${sel.id}/refresh`));
@@ -144,7 +202,8 @@
             <input class="grow mono small" bind:value={sel.folder} placeholder="Dossier…" oninput={() => (dirty = true)} />
             <button onclick={() => (picking = 'dir')}><Icon name="folder" size={14} /> Parcourir</button>
           </div>
-          <label class="check small"><input type="checkbox" bind:checked={sel.recursive} onchange={() => (dirty = true)} /> Inclure les sous-dossiers</label>
+          <label class="check small"><input type="checkbox" bind:checked={sel.recursive} onchange={() => (dirty = true)} /> Inclure les sous-dossiers
+            <span class="tiny muted">— ex. 2025 / Janvier / 1. Titre.mp3 : les années, puis les mois (même écrits en lettres), puis les numéros sont pris dans l'ordre.</span></label>
         {:else if sel.origin === 'urls'}
           <label class="field"><span>Liens (un par ligne)</span>
             <textarea rows="4" class="mono small" bind:value={urlsText} oninput={() => (dirty = true)} placeholder={'https://exemple.com/emission.mp3\nhttps://www.youtube.com/watch?v=…\nhttps://www.youtube.com/playlist?list=…\nhttps://www.facebook.com/…/videos/…'}></textarea>
@@ -153,13 +212,82 @@
               Pour les playlists, Ondaria garde les {sel.rss_keep} plus récents.
               <br />⚠ N'utilisez que des contenus que vous avez le droit de diffuser.</small>
           </label>
-          <label class="field"><span>Éléments gardés par playlist : {sel.rss_keep}</span><input type="range" min="1" max="50" bind:value={sel.rss_keep} oninput={() => (dirty = true)} /></label>
+          <label class="field"><span>Fichiers gardés par lien : {sel.rss_keep}</span><input type="range" min="1" max="50" bind:value={sel.rss_keep} oninput={() => (dirty = true)} />
+            <small>Au-delà, les plus anciens (déjà passés) sont effacés du cache automatiquement, et ne sont pas retéléchargés.</small></label>
+
+          <div class="label">Que récupérer sur ces pages ?</div>
+          <div class="small muted" style="margin-top:-6px">Une chaîne YouTube entière (ex. https://www.youtube.com/@MaChaine) : Ondaria n'y prend que les vidéos qui correspondent.</div>
+          <div class="grid2">
+            <label class="field"><span>Mots-clés à trouver <small>(séparés par des virgules ; vide = tout)</small></span>
+              <input bind:value={sel.link_include} oninput={() => (dirty = true)} placeholder="ex. Journal, Lesona" /></label>
+            <label class="field"><span>Mots-clés à exclure</span>
+              <input bind:value={sel.link_exclude} oninput={() => (dirty = true)} placeholder="ex. bande-annonce, extrait" /></label>
+            <label class="field"><span>Chercher dans</span>
+              <select bind:value={sel.link_search_in} onchange={() => (dirty = true)}>
+                <option value="title">le titre</option>
+                <option value="title_desc">le titre et la description</option>
+                <option value="all">le titre, la description et les tags (plus lent)</option>
+              </select></label>
+            <label class="field"><span>Date de publication</span>
+              <select bind:value={sel.link_max_age_days} onchange={() => (dirty = true)}>
+                <option value={0}>peu importe</option>
+                <option value={1}>aujourd'hui seulement</option>
+                <option value={2}>aujourd'hui ou hier</option>
+                <option value={3}>3 derniers jours</option>
+                <option value={7}>7 derniers jours</option>
+                <option value={30}>30 derniers jours</option>
+              </select></label>
+          </div>
+          <label class="field"><span>Vidéos récentes examinées à chaque vérification : {sel.link_scan}</span>
+            <input type="range" min="1" max="60" bind:value={sel.link_scan} oninput={() => (dirty = true)} />
+            <small>Les vidéos déjà téléchargées ou déjà écartées ne sont pas réexaminées : la vérification reste rapide.</small></label>
+          <div class="row">
+            <button onclick={testLinks} disabled={testing || !urlsText.trim()}><Icon name={testing ? 'refresh' : 'search'} size={14} /> {testing ? 'Recherche sur les pages…' : 'Tester : que trouverait Ondaria ?'}</button>
+            <span class="tiny muted">Rien n'est téléchargé pendant le test.</span>
+          </div>
+          {#if linkTest}
+            <div class="linktest">
+              {#each linkTest as t}
+                <div class="tiny mono muted ellipsis">{t.url}</div>
+                {#if t.error}<div class="small" style="color:var(--warn)">⚠ {t.error}</div>{/if}
+                {#each t.items || [] as it}
+                  <div class="lt" class:take={it.take}>
+                    <span class="mono tiny" style="min-width:78px">{it.date ? it.date.split('-').reverse().join('/') : '—'}</span>
+                    <span class="grow ellipsis small" title={it.title}>{it.title}</span>
+                    <span class="tiny" style="color:{it.take ? 'var(--ok)' : 'var(--ink-2)'}">{it.take ? '✓' : '·'} {it.reason}</span>
+                  </div>
+                {:else}{#if !t.error}<div class="small muted">Aucune vidéo trouvée.</div>{/if}{/each}
+              {/each}
+            </div>
+          {/if}
         {:else}
           <label class="field"><span>Adresse du flux RSS</span><input class="mono small" bind:value={sel.rss_url} oninput={() => (dirty = true)} placeholder="https://…/feed.xml" /></label>
           <label class="field"><span>Épisodes gardés en cache : {sel.rss_keep}</span><input type="range" min="1" max="30" bind:value={sel.rss_keep} oninput={() => (dirty = true)} />
-            <small>Les épisodes sont renommés avec leur date de publication : le mode « Par date » fonctionne aussi avec les podcasts.</small></label>
+            <small>Les épisodes sont renommés avec leur date de publication : le mode « Par date » fonctionne aussi avec les podcasts. Les plus anciens sont effacés du cache automatiquement.</small></label>
+        {/if}
+        {#if sel.origin !== 'folder'}
+          <div class="label">Quand vérifier ?</div>
+          <div class="grid2">
+            <label class="field"><span>Toutes les {sel.check_every_min || 'N'} minutes <small>(0 = réglage général)</small></span>
+              <input type="number" min="0" max="1440" step="5" bind:value={sel.check_every_min} oninput={() => (dirty = true)} /></label>
+            <div class="field"><span>Seulement entre <small>(vide = toute la journée)</small></span>
+              <div class="row">
+                <input type="time" bind:value={sel.check_from} oninput={() => (dirty = true)} />
+                <span>et</span>
+                <input type="time" bind:value={sel.check_until} oninput={() => (dirty = true)} />
+                {#if sel.check_from || sel.check_until}<button class="ghost small" onclick={() => { sel.check_from = ''; sel.check_until = ''; dirty = true; }}>✕</button>{/if}
+              </div></div>
+          </div>
+          <label class="check small"><input type="checkbox" bind:checked={sel.one_per_day} onchange={() => (dirty = true)} />
+            Une seule publication par jour : dès que celle d'aujourd'hui est arrivée, ne plus vérifier avant demain
+            {#if sel.check_until}<span class="muted">— et prévenir si rien n'est arrivé à {sel.check_until}</span>{/if}</label>
+          {#if sel.remote_next}<div class="small muted"><Icon name="clock" size={13} /> {sel.remote_next}</div>{/if}
         {/if}
         {#if sel.origin !== 'folder' && sel.id}
+          {#if sel.remote_status}
+            <div class="small" style="color:{sel.remote_status.ok ? 'var(--ok)' : 'var(--warn)'}">{sel.remote_status.ok ? '✓' : '⚠'} {sel.remote_status.files} fichier(s) en cache · {sel.remote_status.message}
+              <span class="tiny muted">({sel.remote_status.at.replace('T', ' ').slice(0, 16)})</span></div>
+          {/if}
           <button onclick={refresh}><Icon name="download" size={14} /> Télécharger maintenant</button>
         {/if}
 
@@ -174,16 +302,27 @@
         </div>
 
         {#if sel.mode === 'date'}
-          <div class="field"><span>Format de la date dans le nom <small>(rien de coché = détection automatique)</small></span>
+          <div class="field"><span>Ordre de la date dans le nom <small>(rien de coché = détection automatique : année-mois-jour ou jour-mois-année)</small></span>
             <div class="row wrap" style="gap:6px">
-              {#each patterns as p}<button class="chip mono" class:on={sel.date_patterns.includes(p)} onclick={() => togglePattern(p)} title={'ex. ' + sample(p)}>{p}</button>{/each}
+              {#each patterns as p}<button class="chip" class:on={sel.date_patterns.includes(p)} onclick={() => togglePattern(p)} title={'ex. ' + sample(p)}><span class="mono">{p}</span> <span class="tiny muted">{PATTERNS[p] || ''}</span></button>{/each}
             </div>
+            <small>La date peut être n'importe où dans le nom, avec n'importe quels séparateurs, ou dans les sous-dossiers :
+              « {sample('AAAA-MM-JJ')} - Journal.mp3 », « Journal du {sample('JJ.MM.AAAA')}.mp3 », « {sample('AAAAMMJJ')}_journal.mp3 », « Émission du 1er décembre 2026.mp3 », « {sample('AAAA')}/{sample('MM')}/{sample('JJ')} - journal.mp3 ».</small>
           </div>
+          <label class="field"><span>Tester un nom de fichier</span>
+            <input class="mono small" bind:value={testName} oninput={runTest} placeholder="collez ici le nom d'un de vos fichiers" />
+            {#if testResult}
+              <small style="color:{testResult.dates.length ? 'var(--ok)' : 'var(--warn)'}">
+                {testResult.dates.length ? `✓ date reconnue : ${testResult.dates.map(fmtDate).join(' ou ')}` : '⚠ aucune date reconnue avec ce format : essayez un autre ordre ci-dessus'}
+              </small>
+            {/if}
+          </label>
           <label class="field"><span>Décalage : {sel.date_offset === 0 ? 'fichier du jour même' : sel.date_offset < 0 ? `fichier d'il y a ${-sel.date_offset} jour(s) (rediffusion)` : `fichier de dans ${sel.date_offset} jour(s)`}</span>
             <input type="range" min="-7" max="7" bind:value={sel.date_offset} oninput={() => (dirty = true)} /></label>
         {/if}
-        {#if sel.mode === 'sequence'}
-          <label class="check small"><input type="checkbox" bind:checked={sel.sequence_loop} onchange={() => (dirty = true)} /> Reprendre au premier épisode après le dernier</label>
+        {#if ORDERED.includes(sel.mode)}
+          <label class="check small"><input type="checkbox" bind:checked={sel.sequence_loop} onchange={() => (dirty = true)} /> Reprendre au premier fichier après le dernier</label>
+          <small class="tiny muted">Ondaria retient le dernier fichier diffusé. Un fichier ajouté plus loin dans l'ordre sera diffusé à son tour ; un fichier ajouté avant celui déjà diffusé attendra le prochain tour.</small>
         {/if}
         {#if sel.mode === 'random'}
           <label class="check small"><input type="checkbox" bind:checked={sel.random_no_repeat} onchange={() => (dirty = true)} /> Ne rien répéter avant d'avoir tout diffusé (sinon : hasard total, jamais deux fois de suite)</label>
@@ -193,7 +332,7 @@
         {/if}
 
         <div class="label">Répétitions</div>
-        {#if !['date', 'fixed'].includes(sel.mode)}
+        {#if !['date', 'fixed', 'all', 'newest'].includes(sel.mode)}
           <div class="field"><span>Passer au fichier suivant…</span>
             <div class="modes small-modes">
               {#each ADVANCE as a}
@@ -212,7 +351,17 @@
           <label class="field"><span>Type d'élément</span>
             <select bind:value={sel.kind} onchange={() => (dirty = true)}>{#each Object.entries(KIND_LABEL) as [k, l]}<option value={k}>{l}</option>{/each}</select>
           </label>
-          <label class="field"><span>Fichiers à enchaîner</span><input type="number" min="1" max="20" bind:value={sel.count} oninput={() => (dirty = true)} /></label>
+          <label class="field"><span>Catégorie dans la bibliothèque</span>
+            <select bind:value={sel.category} onchange={() => (dirty = true)}>
+              <option value="">Automatique : {autoCategory(cats, sel.kind)}</option>
+              {#each cats as c}<option value={c.name}>{c.name}</option>{/each}
+            </select>
+            <small>Tous les fichiers de la source y sont rangés, et la suivent si vous la changez.</small></label>
+          {#if sel.mode === 'all'}
+            <div class="field"><span>Fichiers à enchaîner</span><small>Tout le dossier, sans limite.</small></div>
+          {:else}
+            <label class="field"><span>Fichiers à enchaîner</span><input type="number" min="1" max="20" bind:value={sel.count} oninput={() => (dirty = true)} /></label>
+          {/if}
         </div>
 
         <div class="label">Si aucun fichier ne correspond</div>
@@ -227,6 +376,7 @@
 
         <div class="row">
           {#if sel.id}<button class="danger" onclick={remove}><Icon name="trash" size={14} /> Supprimer</button>{/if}
+          {#if sel.id}<button onclick={duplicate} title="Créer une copie à modifier"><Icon name="copy" size={14} /> Dupliquer</button>{/if}
           {#if dirty}<span class="chip warn right">Non enregistré</span>{/if}
           <button class="primary" class:right={!dirty} onclick={save}><Icon name="check" size={15} /> Enregistrer</button>
         </div>
@@ -235,15 +385,20 @@
       {#if sel.id && preview}
         <div class="panel col">
           <h3 style="margin:0"><Icon name="eye" size={16} /> Aperçu : ce qui sera diffusé</h3>
+          {#if dirty}<div class="small" style="color:var(--warn)">Enregistrez pour mettre l'aperçu à jour.</div>{/if}
           <div class="week-prev">
             {#each preview.week as w}
-              <div class="wp" class:bad={!w.ok}>
+              <div class="wp" class:bad={!w.ok} class:off={w.plays === 0}>
                 <span class="mono small">{wd(w.date)} {w.date.slice(8)}/{w.date.slice(5, 7)}</span>
-                <span class="grow ellipsis small">{w.files.length ? w.files.map(basename).join(', ') : '—'}</span>
-                <span class="tiny" style="color:{w.ok ? 'var(--ok)' : 'var(--warn)'}">{w.ok ? '✓' : '⚠'} {w.reason}</span>
+                <span class="grow wp-files small" title={w.files.join('\n')}>
+                  {#each group(w.files) as g}<span class="ellipsis">{basename(g.f)}{#if g.n > 1} <b class="tiny">×{g.n}</b>{/if}</span>{:else}—{/each}
+                </span>
+                <span class="tiny wp-why" style="color:{w.ok ? 'var(--ok)' : 'var(--warn)'}">
+                  {#if w.plays === 0}pas programmée ce jour{:else}{w.ok ? '✓' : '⚠'} {w.reason}{#if w.plays > 1} · {w.plays} diffusions{/if}{/if}</span>
               </div>
             {/each}
           </div>
+          <div class="tiny muted">{preview.week[0]?.scheduled ? 'Simulation selon les heures de vos émissions : les épisodes avancent comme ils avanceront à l’antenne.' : 'Simulation à raison d’une diffusion par jour (source utilisée dans une horloge ou pas encore programmée).'}</div>
           <div
             class="drop" class:over={dragOver} role="region" aria-label="Déposer des fichiers"
             ondragover={(e) => { e.preventDefault(); dragOver = true; }} ondragleave={() => (dragOver = false)}
@@ -254,7 +409,7 @@
             <label class="btn right">Parcourir<input type="file" multiple accept="audio/*" hidden onchange={(e) => upload(e.currentTarget.files)} /></label>
           </div>
           <details><summary class="small muted">{preview.files.length} fichier(s) dans le dossier</summary>
-            <div class="mono tiny files">{#each preview.files as f}<div>{f}</div>{/each}</div>
+            <div class="mono tiny files">{#each preview.files as f, i}<div class="row" style="gap:8px">{#if sel.mode === 'date'}<span style="min-width:78px;color:{preview.dates[i] ? 'var(--ok)' : 'var(--warn)'}">{preview.dates[i] ? fmtDate(preview.dates[i]) : 'sans date'}</span>{/if}<span>{f}</span></div>{/each}</div>
           </details>
         </div>
       {/if}
@@ -278,6 +433,14 @@
   .week-prev { display: flex; flex-direction: column; gap: 4px; }
   .wp { display: flex; gap: 10px; align-items: center; padding: 6px 10px; border-radius: 6px; background: var(--bg); border-left: 3px solid var(--ok); }
   .wp.bad { border-left-color: var(--warn); }
+  .wp-files { display: flex; flex-direction: column; min-width: 0; max-height: 7.5em; overflow-y: auto; }
+  .wp-why { flex: 0 1 auto; max-width: 38%; text-align: right; }
+  .wp > .mono { flex: none; }
+  .files > div { white-space: nowrap; }
+  .linktest { display: flex; flex-direction: column; gap: 3px; max-height: 300px; overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+  .lt { display: flex; gap: 8px; align-items: center; opacity: .65; min-width: 0; }
+  .lt.take { opacity: 1; }
+  .wp.off { opacity: .5; border-left-color: var(--line); }
   .drop { display: flex; align-items: center; gap: 14px; padding: 16px; border: 2px dashed var(--line); border-radius: var(--radius); transition: .15s; }
   .drop.over { border-color: var(--accent); background: rgba(var(--accent-rgb), .08); }
   .files { max-height: 200px; overflow: auto; margin-top: 6px; color: var(--ink-2); }

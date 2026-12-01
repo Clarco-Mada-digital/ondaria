@@ -90,6 +90,22 @@ fn is_local(addr: &SocketAddr, h: &HeaderMap) -> bool {
         && !["x-forwarded-for", "forwarded", "cf-connecting-ip", "x-real-ip", "tailscale-user-login"]
             .iter()
             .any(|k| h.contains_key(*k))
+        && local_names(h)
+}
+
+/// Protection contre le « DNS rebinding » : une page web piégée (evil.com qui
+/// pointe vers 127.0.0.1) ne doit pas profiter de l'accès sans jeton. On exige
+/// que le navigateur parle bien à « localhost » / « 127.0.0.1 », et qu'une
+/// éventuelle origine soit elle aussi locale.
+fn local_names(h: &HeaderMap) -> bool {
+    fn local_host(v: &str) -> bool {
+        let v = v.trim().trim_start_matches("http://").trim_start_matches("https://");
+        let host = if v.starts_with('[') { v.split(']').next().map(|x| format!("{x}]")).unwrap_or_default() } else { v.split(':').next().unwrap_or("").to_string() };
+        matches!(host.to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "[::1]") || host.ends_with(".localhost")
+    }
+    let host_ok = h.get(header::HOST).and_then(|v| v.to_str().ok()).map(local_host).unwrap_or(true);
+    let origin_ok = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(|o| o == "null" || local_host(o)).unwrap_or(true);
+    host_ok && origin_ok
 }
 
 pub fn local_identity() -> TokenInfo {
@@ -139,10 +155,13 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/player/stop", post(|State(a): S, me: Me| async move { need(&me, Role::Host)?; a.engine.send(Cmd::Stop); ok() }))
         .route("/player/pause", post(pause))
         .route("/antenna", post(antenna))
+        .route("/power/cancel", post(power_cancel))
         .route("/mic", post(mic))
         .route("/devices/inputs", get(|| async { Json(json!(crate::audio::mic::list_inputs())) }))
         .route("/player/play", post(play))
         .route("/player/overlay", post(overlay))
+        .route("/player/bed", post(bed_start))
+        .route("/player/bed/stop", post(bed_stop))
         .route("/player/stop_overlays", post(|State(a): S, me: Me| async move { need(&me, Role::Host)?; a.engine.send(Cmd::StopOverlays); ok() }))
         .route("/queue/clear", post(|State(a): S, me: Me| async move { need(&me, Role::Host)?; a.engine.send(Cmd::Clear); ok() }))
         .route("/queue/remove", post(queue_remove))
@@ -151,6 +170,7 @@ pub fn router(app: Arc<App>) -> Router {
         // bibliothèque
         .route("/tracks", get(tracks))
         .route("/tracks/{id}", patch(track_patch))
+        .route("/tracks/bulk", post(tracks_bulk))
         .route("/tracks/{id}/peaks", get(track_peaks))
         .route("/tracks/{id}/reanalyze", post(track_reanalyze))
         .route("/library/stats", get(lib_stats))
@@ -166,6 +186,8 @@ pub fn router(app: Arc<App>) -> Router {
         // programmation
         .route("/sources/{id}/preview", get(source_preview))
         .route("/sources/{id}/refresh", post(source_refresh))
+        .route("/sources/date-test", get(date_test))
+        .route("/sources/test-links", post(test_links))
         .route("/forecast", get(forecast))
         .route("/log", get(play_log))
         .route("/report/campaign/{id}", get(campaign_report))
@@ -176,8 +198,32 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/tokens", get(tokens_list).post(tokens_create))
         .route("/tokens/{id}", delete(tokens_delete))
         .route("/access", get(access))
+        .route("/tunnel", get(tunnel_get))
+        .route("/tunnel/start", post(tunnel_start))
+        .route("/tunnel/stop", post(tunnel_stop))
         .route("/backup", get(backup))
+        .route("/mises-a-jour", get(updates_state))
+        .route("/mises-a-jour/verifier", post(updates_check))
+        .route("/mises-a-jour/installer", post(updates_install))
+        .route("/mises-a-jour/ouvrir", post(updates_open))
+        .route("/config/export", get(config_export))
+        .route("/config/import", post(config_import).layer(DefaultBodyLimit::max(64 * 1024 * 1024)))
         .route("/desktop/show", post(desktop_show))
+        .route("/desktop/enregistrer", post(desktop_save).layer(DefaultBodyLimit::max(4 * 1024 * 1024 * 1024)))
+        .route("/desktop/montrer", post(desktop_reveal))
+        .route("/outils", get(tools_status))
+        .route("/outils/{id}", post(tools_install).delete(tools_remove))
+        .route("/voix", get(voices_list))
+        .route("/voix/{key}", post(voice_install).delete(voice_remove))
+        .route("/studio/meta", get(studio_meta))
+        .route("/studio/apercu", post(studio_preview))
+        .route("/studio/fichier", get(studio_file))
+        .route("/studio/rendre/{id}", post(studio_render))
+        .route("/studio/express", post(studio_express))
+        .route("/studio/espace", get(studio_usage))
+        .route("/studio/menage/{what}", post(studio_clean))
+        .route("/studio/creation/{id}/references", get(studio_refs))
+        .route("/studio/creation/{id}/supprimer", post(studio_delete))
         .route("/annonces", get(annonces))
         .route("/annonces/generer", post(annonces_generer))
         .route("/annonces/test", post(annonces_test))
@@ -227,6 +273,8 @@ fn status_value(app: &App) -> Value {
         "station": { "name": s.station_name, "slogan": s.station_slogan },
         "automation": s.automation,
         "on_air": s.on_air,
+        // Extinction programmée (ms) : l'interface affiche le compte à rebours.
+        "shutdown_at": app.shutdown_at.load(std::sync::atomic::Ordering::Relaxed),
         "listeners": app.listen.listeners(),
         "scanning": app.scanning.load(std::sync::atomic::Ordering::Relaxed),
         "started_at": app.started_at,
@@ -315,7 +363,20 @@ async fn antenna(State(app): S, me: Me, Json(r): Json<AntennaReq>) -> R {
     need(&me, Role::Host)?;
     let a = app.clone();
     let name = me.name.clone();
+    // Rallumer l'antenne annule une extinction programmée.
+    if r.on && crate::power::cancel_shutdown(&app) {
+        app.alert("🌙 Extinction annulée : l'antenne repart".into(), false);
+    }
     blocking(move || a.set_on_air(r.on, &name)).await;
+    ok()
+}
+
+/// Annule l'extinction de l'ordinateur programmée par une automatisation.
+async fn power_cancel(State(app): S, me: Me) -> R {
+    need(&me, Role::Host)?;
+    if crate::power::cancel_shutdown(&app) {
+        app.alert("🌙 Extinction de l'ordinateur annulée".into(), false);
+    }
     ok()
 }
 
@@ -395,6 +456,66 @@ async fn overlay(State(app): S, me: Me, Json(r): Json<OverlayReq>) -> R {
 }
 
 #[derive(Deserialize)]
+struct BedReq {
+    path: String,
+    #[serde(default = "default_fade")]
+    fade_in: f32,
+    #[serde(default = "yes")]
+    pause_program: bool,
+    #[serde(default)]
+    duck_db: f32,
+    /// Ouvrir le micro en même temps
+    #[serde(default)]
+    mic: bool,
+    #[serde(default)]
+    label: String,
+}
+fn default_fade() -> f32 {
+    0.8
+}
+fn yes() -> bool {
+    true
+}
+
+/// Fond d'antenne : le programme se met en pause (en fondu), un son tourne en
+/// boucle pendant que l'animateur parle.
+async fn bed_start(State(app): S, me: Me, Json(r): Json<BedReq>) -> R {
+    need(&me, Role::Host)?;
+    let a = app.clone();
+    let path = r.path.clone();
+    let mut it = blocking(move || build_item(&a, None, Some(path))).await?;
+    it.kind = ItemKind::Jingle;
+    it.origin = "Fond d'antenne".into();
+    if !r.label.is_empty() {
+        it.title = r.label.clone();
+    }
+    app.engine.send(Cmd::Bed { item: it, fade_in: r.fade_in, pause_program: r.pause_program, duck_db: r.duck_db });
+    if r.mic {
+        app.engine.mic.open.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    ok()
+}
+
+#[derive(Deserialize)]
+struct BedStopReq {
+    #[serde(default = "default_fade")]
+    fade_out: f32,
+    #[serde(default = "yes")]
+    resume: bool,
+    #[serde(default)]
+    close_mic: bool,
+}
+
+async fn bed_stop(State(app): S, me: Me, Json(r): Json<BedStopReq>) -> R {
+    need(&me, Role::Host)?;
+    app.engine.send(Cmd::StopBed { fade_out: r.fade_out, resume: r.resume });
+    if r.close_mic {
+        app.engine.mic.open.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+    ok()
+}
+
+#[derive(Deserialize)]
 struct UidReq {
     uid: u64,
     #[serde(default)]
@@ -452,6 +573,9 @@ struct TrackQuery {
     folder: Option<String>,
     #[serde(default)]
     missing: bool,
+    /// « missing », « disabled », « pending » (pas encore analysé), « never » (jamais diffusé)
+    #[serde(default)]
+    status: String,
     limit: Option<i64>,
     offset: Option<i64>,
     sort: Option<String>,
@@ -470,8 +594,18 @@ async fn tracks(State(app): S, Query(q): Query<TrackQuery>) -> R {
             Some("duration") => "duration DESC",
             _ => "lower(title)",
         };
-        let wh = "WHERE (lower(title) LIKE ?1 OR lower(artist) LIKE ?1 OR lower(album) LIKE ?1 OR lower(path) LIKE ?1)
-                  AND (?2='' OR category=?2) AND (?3='' OR folder_id=?3) AND (?4=0 OR missing=1)";
+        let status = match (q.missing, q.status.as_str()) {
+            (true, _) | (_, "missing") => " AND missing=1",
+            (_, "disabled") => " AND enabled=0",
+            (_, "pending") => " AND analyzed=0 AND missing=0",
+            (_, "never") => " AND play_count=0 AND missing=0",
+            (_, "active") => " AND enabled=1 AND missing=0",
+            _ => "",
+        };
+        let wh = format!(
+            "WHERE (lower(title) LIKE ?1 OR lower(artist) LIKE ?1 OR lower(album) LIKE ?1 OR lower(path) LIKE ?1)
+                  AND (?2='' OR category=?2) AND (?3='' OR folder_id=?3) AND (?4=0 OR 1=1){status}"
+        );
         db.with(|c| {
             let total: i64 = c.query_row(&format!("SELECT COUNT(*) FROM tracks {wh}"), params![like, cat, folder, q.missing as i64], |r| r.get(0))?;
             let mut st = c.prepare(&format!("SELECT {} FROM tracks {wh} ORDER BY {order} LIMIT ?5 OFFSET ?6", library::TRACK_COLS))?;
@@ -484,6 +618,36 @@ async fn tracks(State(app): S, Query(q): Query<TrackQuery>) -> R {
     })
     .await?;
     Ok(Json(json!({ "items": items, "total": total })))
+}
+
+#[derive(Deserialize)]
+struct BulkReq {
+    ids: Vec<i64>,
+    category: Option<String>,
+    enabled: Option<bool>,
+}
+
+/// Modification de plusieurs titres d'un coup (catégorie, exclusion de la rotation).
+async fn tracks_bulk(State(app): S, me: Me, Json(r): Json<BulkReq>) -> R {
+    need(&me, Role::Programmer)?;
+    let db = app.db.clone();
+    let n = blocking(move || {
+        db.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            for id in &r.ids {
+                if let Some(cat) = &r.category {
+                    tx.execute("UPDATE tracks SET category=?2 WHERE id=?1", params![id, cat])?;
+                }
+                if let Some(e) = r.enabled {
+                    tx.execute("UPDATE tracks SET enabled=?2 WHERE id=?1", params![id, e as i64])?;
+                }
+            }
+            tx.commit()?;
+            Ok(r.ids.len())
+        })
+    })
+    .await?;
+    Ok(Json(json!({ "updated": n })))
 }
 
 async fn track_patch(State(app): S, me: Me, AxPath(id): AxPath<i64>, Json(v): Json<Value>) -> R {
@@ -538,7 +702,13 @@ async fn lib_stats(State(app): S) -> R {
                 .query_map([], |r| Ok(json!({ "name": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)? })))?
                 .filter_map(|x| x.ok())
                 .collect();
-            Ok(json!({ "total": total, "analyzed": analyzed, "missing": missing, "duration": dur, "categories": cats }))
+            let mut st = c.prepare("SELECT COALESCE(folder_id,''), COUNT(*), SUM(missing) FROM tracks GROUP BY folder_id")?;
+            let folders: Vec<Value> = st
+                .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)?, "missing": r.get::<_, Option<i64>>(2)?.unwrap_or(0) })))?
+                .filter_map(|x| x.ok())
+                .collect();
+            let disabled: i64 = c.query_row("SELECT COUNT(*) FROM tracks WHERE enabled=0", [], |r| r.get(0))?;
+            Ok(json!({ "total": total, "analyzed": analyzed, "missing": missing, "disabled": disabled, "duration": dur, "categories": cats, "folders": folders }))
         })
     })
     .await?;
@@ -623,12 +793,14 @@ struct UploadQuery {
 /// Seuls les dossiers déclarés dans Ondaria sont acceptés comme destination.
 async fn upload(State(app): S, me: Me, Query(q): Query<UploadQuery>, mut mp: Multipart) -> R {
     need(&me, Role::Programmer)?;
-    let dir: PathBuf = if let Some(id) = q.target.strip_prefix("folder:") {
+    let mut src_cat: Option<String> = None;
+    let (dir, folder): (PathBuf, Option<Folder>) = if let Some(id) = q.target.strip_prefix("folder:") {
         let f: Folder = app.db.doc_get_typed(K_FOLDERS, id).ok_or_else(|| ApiErr(StatusCode::NOT_FOUND, "dossier inconnu".into()))?;
-        PathBuf::from(f.path)
+        (PathBuf::from(&f.path), Some(f))
     } else if let Some(id) = q.target.strip_prefix("source:") {
         let s: Source = app.db.doc_get_typed(K_SOURCES, id).ok_or_else(|| ApiErr(StatusCode::NOT_FOUND, "source inconnue".into()))?;
-        crate::rules::source_dir(&app.data_dir, &s)
+        src_cat = Some(library::category_for(&app.db, &s.category, &s.kind));
+        (crate::rules::source_dir(&app.data_dir, &s), None)
     } else {
         return Err(ApiErr(StatusCode::BAD_REQUEST, "destination invalide".into()));
     };
@@ -656,7 +828,15 @@ async fn upload(State(app): S, me: Me, Query(q): Query<UploadQuery>, mut mp: Mul
     let list = saved.clone();
     tokio::task::spawn_blocking(move || {
         for p in list {
-            let _ = library::ensure_file(&a.db, Path::new(&p), None);
+            match &src_cat {
+                // déposé dans une source : rangé dans sa catégorie
+                Some(c) => {
+                    let _ = library::set_file_category(&a.db, Path::new(&p), c);
+                }
+                None => {
+                    let _ = library::ensure_file(&a.db, Path::new(&p), folder.as_ref());
+                }
+            }
         }
         run_scan(&a);
     });
@@ -678,19 +858,34 @@ fn kind_role(kind: &str) -> Role {
     match kind {
         K_STREAMS => Role::Admin,
         K_CARTWALL => Role::Host,
+        K_CREATIONS => Role::Programmer,
         _ => Role::Programmer,
     }
 }
 
-async fn doc_list(State(app): S, AxPath(kind): AxPath<String>) -> R {
+async fn doc_list(State(app): S, me: Me, AxPath(kind): AxPath<String>) -> R {
     check_kind(&kind)?;
     let mut v = app.db.doc_list(&kind)?;
+    // Les mots de passe des serveurs de diffusion ne sont montrés qu'à l'administrateur
+    if kind == K_STREAMS && me.role < Role::Admin {
+        for d in v.iter_mut() {
+            if d.get("password").is_some() {
+                d["password"] = json!("");
+            }
+        }
+    }
     if kind == K_SOURCES {
         // état du cache pour les sources distantes
         for d in v.iter_mut() {
+            if d.get("origin").and_then(|x| x.as_str()) == Some("folder") {
+                continue;
+            }
             if let Some(id) = d.get("id").and_then(|x| x.as_str()) {
                 if let Some(st) = app.db.kv_get(&format!("remote:{id}")).and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
                     d["remote_status"] = st;
+                }
+                if let Ok(src) = serde_json::from_value::<Source>(d.clone()) {
+                    d["remote_next"] = json!(crate::remote::plan(&app, &src, chrono::Local::now().naive_local()).1);
                 }
             }
         }
@@ -714,6 +909,7 @@ fn normalize(kind: &str, v: Value) -> Result<Value, ApiErr> {
         K_CAMPAIGNS => n::<Campaign>(v),
         K_STREAMS => n::<StreamOutput>(v),
         K_CARTWALL => n::<CartPage>(v),
+        K_CREATIONS => n::<crate::studio::Creation>(v),
         _ => Ok(v),
     }
 }
@@ -749,7 +945,40 @@ async fn doc_put(State(app): S, me: Me, AxPath((kind, id)): AxPath<(String, Stri
     need(&me, kind_role(&kind))?;
     v["id"] = json!(id);
     let v = normalize(&kind, v)?;
+    let old: Option<Folder> = if kind == K_FOLDERS {
+        app.db.doc_get_typed(K_FOLDERS, &id)
+    } else {
+        None
+    };
+    let old_source: Option<Source> = if kind == K_SOURCES { app.db.doc_get_typed(K_SOURCES, &id) } else { None };
     app.db.doc_put(&kind, &id, &v, &author(&me))?;
+    // Les fichiers d'une source suivent sa catégorie ; une création aussi
+    if kind == K_SOURCES {
+        if let Ok(new) = serde_json::from_value::<Source>(v.clone()) {
+            let a = app.clone();
+            std::thread::spawn(move || {
+                let old_cat = old_source.map(|o| library::category_for(&a.db, &o.category, &o.kind));
+                crate::remote::tag_source(&a, &new, old_cat.as_deref());
+            });
+        }
+    }
+    if kind == K_CREATIONS {
+        if let Ok(c) = serde_json::from_value::<crate::studio::Creation>(v.clone()) {
+            if !c.file.is_empty() && std::path::Path::new(&c.file).exists() {
+                let cat = library::category_for(&app.db, &c.category, &c.kind);
+                let _ = library::set_file_category(&app.db, std::path::Path::new(&c.file), &cat);
+            }
+        }
+    }
+    // Un changement de catégorie de dossier s'applique aussitôt aux titres
+    // qui suivaient la catégorie du dossier (les choix faits à la main restent).
+    if let Some(old) = old {
+        if let Ok(new) = serde_json::from_value::<Folder>(v.clone()) {
+            if let Err(e) = library::reassign_folder_category(&app.db, &new.id, &old.category, &new.category) {
+                tracing::warn!("propagation de catégorie du dossier {} : {e}", new.id);
+            }
+        }
+    }
     after_change(&app, &kind);
     Ok(Json(v))
 }
@@ -757,7 +986,19 @@ async fn doc_put(State(app): S, me: Me, AxPath((kind, id)): AxPath<(String, Stri
 async fn doc_delete(State(app): S, me: Me, AxPath((kind, id)): AxPath<(String, String)>) -> R {
     check_kind(&kind)?;
     need(&me, kind_role(&kind))?;
+    let folder: Option<Folder> = if kind == K_FOLDERS {
+        app.db.doc_get_typed(K_FOLDERS, &id)
+    } else {
+        None
+    };
     app.db.doc_delete(&kind, &id, &author(&me))?;
+    // Plus de dossier : ses titres sont détachés et marqués manquants, jamais
+    // supprimés (ils reviennent si le dossier est réajouté).
+    if let Some(f) = folder {
+        if let Err(e) = library::detach_folder(&app.db, &f.id) {
+            tracing::warn!("détachement des titres du dossier {} : {e}", f.id);
+        }
+    }
     after_change(&app, &kind);
     ok()
 }
@@ -807,6 +1048,7 @@ async fn settings_get(State(app): S, me: Me) -> R {
     let mut v = json!(app.settings());
     if me.role < Role::Admin {
         v["alerts"]["telegram_bot_token"] = json!("");
+        v["alerts"]["webhook_url"] = json!("");
     }
     Ok(Json(v))
 }
@@ -854,36 +1096,90 @@ async fn source_preview(State(app): S, AxPath(id): AxPath<String>, Query(q): Que
     let src: Source = app.db.doc_get_typed(K_SOURCES, &id).ok_or_else(|| ApiErr(StatusCode::NOT_FOUND, "source inconnue".into()))?;
     let a = app.clone();
     let v = blocking(move || {
-        let day = q
-            .date
-            .and_then(|d| chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok())
-            .unwrap_or_else(|| chrono::Local::now().date_naive());
-        let r = crate::rules::resolve(&a.db, &a.data_dir, &src, day, false);
+        let now = chrono::Local::now().naive_local();
+        let day = q.date.and_then(|d| chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok()).unwrap_or(now.date());
         let dir = crate::rules::source_dir(&a.data_dir, &src);
-        let mut files: Vec<String> = crate::rules::list_files(&dir, src.recursive)
-            .into_iter()
-            .map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
+        let described = crate::rules::describe_files(&src, &dir);
+        let files: Vec<&String> = described.iter().map(|(r, _)| r).collect();
+        let dates: Vec<Option<String>> = described.iter().map(|(_, d)| d.map(|d| d.to_string())).collect();
+        // Combien de fois la source passe chaque jour (émissions à heure fixe).
+        // Utilisée seulement dans des horloges : on compte une diffusion par jour.
+        let events: Vec<crate::models::Event> = a.db.doc_list_typed(crate::models::K_EVENTS);
+        let mine: Vec<&crate::models::Event> = events
+            .iter()
+            .filter(|e| e.enabled && matches!(&e.action, crate::models::EventAction::Source { source } if *source == src.id))
             .collect();
-        files.sort();
-        // les 7 prochains jours, pour les sources par date
+        let plays_on = |d: chrono::NaiveDate| -> usize {
+            if mine.is_empty() {
+                return 1;
+            }
+            let hm = now.format("%H:%M").to_string();
+            mine.iter()
+                .filter(|e| planner::occurs_on(e, d))
+                .flat_map(|e| e.times.iter())
+                .filter(|t| d != now.date() || t.as_str() >= hm.as_str())
+                .count()
+        };
+        // On déroule les jours dans une mémoire de simulation : les épisodes
+        // avancent comme ils avanceront vraiment, sans toucher à l'antenne.
+        let sim = crate::rules::Sim::new(&a.db);
         let week: Vec<Value> = (0..7)
             .map(|k| {
                 let d = day + chrono::Duration::days(k);
-                let r = crate::rules::resolve(&a.db, &a.data_dir, &src, d, false);
-                json!({ "date": d.to_string(), "ok": r.ok, "reason": r.reason, "files": r.files })
+                let n = plays_on(d);
+                let r = crate::rules::resolve(&sim, &a.data_dir, &src, d, n > 0);
+                for _ in 1..n {
+                    crate::rules::resolve(&sim, &a.data_dir, &src, d, true);
+                }
+                json!({ "date": d.to_string(), "ok": r.ok, "reason": r.reason, "files": r.files, "plays": n, "scheduled": !mine.is_empty() })
             })
             .collect();
-        json!({ "resolution": r, "dir": dir, "files": files, "week": week })
+        let r = week.first().cloned().unwrap_or(Value::Null);
+        json!({ "resolution": r, "dir": dir, "files": files, "dates": dates, "week": week })
     })
     .await;
     Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct DateTestQuery {
+    name: String,
+    #[serde(default)]
+    patterns: String,
+}
+
+/// Teste la lecture de la date dans un nom de fichier (avant même d'enregistrer).
+async fn date_test(Query(q): Query<DateTestQuery>) -> R {
+    let pats: Vec<String> = q.patterns.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let dates: Vec<String> = crate::rules::detect_dates(&q.name, &pats).iter().map(|d| d.to_string()).collect();
+    Ok(Json(json!({ "dates": dates })))
+}
+
+/// Essai des liens d'une source (même pas encore enregistrée) : ce qui serait téléchargé, et pourquoi.
+async fn test_links(State(app): S, me: Me, Json(src): Json<Source>) -> R {
+    need(&me, Role::Programmer)?;
+    let a = app.clone();
+    let v = blocking(move || {
+        let dir = crate::rules::source_dir(&a.data_dir, &src);
+        let _ = std::fs::create_dir_all(&dir);
+        src.urls
+            .iter()
+            .filter(|u| !u.trim().is_empty() && !crate::remote::is_direct_audio(u))
+            .map(|u| match crate::links::scan(&a.data_dir, &src, u, &dir, true) {
+                Ok(list) => json!({ "url": u, "items": list }),
+                Err(e) => json!({ "url": u, "error": format!("{e:#}") }),
+            })
+            .collect::<Vec<_>>()
+    })
+    .await;
+    Ok(Json(json!(v)))
 }
 
 async fn source_refresh(State(app): S, me: Me, AxPath(id): AxPath<String>) -> R {
     need(&me, Role::Programmer)?;
     let src: Source = app.db.doc_get_typed(K_SOURCES, &id).ok_or_else(|| ApiErr(StatusCode::NOT_FOUND, "source inconnue".into()))?;
     let a = app.clone();
-    let r = blocking(move || crate::remote::refresh(&a, &src).map_err(|e| format!("{e:#}"))).await;
+    let r = blocking(move || crate::remote::refresh_now(&a, &src)).await;
     match r {
         Ok(n) => Ok(Json(json!({ "new": n }))),
         Err(e) => Err(ApiErr(StatusCode::BAD_GATEWAY, e)),
@@ -991,6 +1287,12 @@ pub fn base_urls(app: &App) -> Vec<String> {
     if !s.server.public_url.trim().is_empty() {
         v.push(s.server.public_url.trim().trim_end_matches('/').to_string());
     }
+    // Pont public ouvert : les liens d'accès créés maintenant doivent pointer
+    // vers cette adresse, sinon ils ne seraient joignables que sur le réseau local.
+    let t = crate::tunnel::state();
+    if t.running && !t.url.is_empty() {
+        v.push(t.url.trim_end_matches('/').to_string());
+    }
     if s.server.listen_all {
         if let Some(ip) = local_ip() {
             v.push(format!("http://{ip}:{port}"));
@@ -1001,9 +1303,80 @@ pub fn base_urls(app: &App) -> Vec<String> {
 }
 
 pub fn local_ip() -> Option<std::net::IpAddr> {
-    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    sock.connect("192.168.1.1:80").or_else(|_| sock.connect("10.0.0.1:80")).ok()?;
-    sock.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+    // La route par défaut donne l'adresse de l'interface réseau active. On
+    // sonde plusieurs destinations et on complète par les outils du système :
+    // les box utilisent des plages variées (192.168.0.x, 192.168.1.x, 10.x…).
+    for probe in ["8.8.8.8:80", "1.1.1.1:80", "192.168.1.1:80", "192.168.0.1:80", "10.0.0.1:80"] {
+        let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") else { continue };
+        if sock.connect(probe).is_err() {
+            continue;
+        }
+        if let Ok(a) = sock.local_addr() {
+            let ip = a.ip();
+            if !ip.is_loopback() && !ip.is_unspecified() {
+                return Some(ip);
+            }
+        }
+    }
+    fallback_ip()
+}
+
+#[cfg(target_os = "linux")]
+fn fallback_ip() -> Option<std::net::IpAddr> {
+    let out = std::process::Command::new("hostname").arg("-I").output().ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .filter_map(|s| s.parse::<std::net::IpAddr>().ok())
+        .find(|ip| ip.is_ipv4() && !ip.is_loopback())
+}
+
+#[cfg(target_os = "macos")]
+fn fallback_ip() -> Option<std::net::IpAddr> {
+    for iface in ["en0", "en1"] {
+        if let Ok(out) = std::process::Command::new("ipconfig").args(["getifaddr", iface]).output() {
+            if let Ok(ip) = String::from_utf8_lossy(&out.stdout).trim().parse() {
+                return Some(ip);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn fallback_ip() -> Option<std::net::IpAddr> {
+    None
+}
+
+/// Pont public : état, ouverture et fermeture (Cloudflare quick tunnel).
+async fn tunnel_get(State(_app): S, me: Me) -> R {
+    need(&me, Role::Admin)?;
+    let st = crate::tunnel::state();
+    let qr = if st.url.is_empty() { String::new() } else { qr_svg(&st.url) };
+    Ok(Json(json!({
+        "running": st.running,
+        "url": st.url,
+        "message": st.message,
+        "started_at": st.started_at,
+        "qr": qr,
+    })))
+}
+
+async fn tunnel_start(State(app): S, me: Me) -> Result<Json<Value>, ApiErr> {
+    need(&me, Role::Admin)?;
+    let a = app.clone();
+    blocking(move || crate::tunnel::start(&a))
+        .await
+        .map_err(|e| ApiErr(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!(crate::tunnel::state())))
+}
+
+async fn tunnel_stop(State(app): S, me: Me) -> R {
+    need(&me, Role::Admin)?;
+    let stopped = crate::tunnel::stop();
+    if stopped {
+        app.alert("🌐 Pont public fermé".into(), false);
+    }
+    Ok(Json(json!(crate::tunnel::state())))
 }
 
 pub fn qr_svg(text: &str) -> String {
@@ -1052,6 +1425,222 @@ async fn access(State(app): S) -> R {
     Ok(Json(json!({ "urls": base_urls(&app), "data_dir": app.data_dir, "listen": listen, "public_listen": app.settings().server.public_listen })))
 }
 
+// ------------------------------------------------------------------ Export / import de la configuration
+
+/// Toute la configuration (réglages, bibliothèques, catégories, sources,
+/// horloges, grille, émissions, pubs, serveurs, cartouches) + la position des
+/// sources (épisode en cours…), dans un fichier JSON lisible.
+async fn config_export(State(app): S, me: Me) -> Result<Response, ApiErr> {
+    need(&me, Role::Admin)?;
+    let a = app.clone();
+    let v = blocking(move || -> anyhow::Result<Value> {
+        let mut docs = serde_json::Map::new();
+        for k in ALL_KINDS.iter().filter(|k| **k != K_SETTINGS) {
+            docs.insert(k.to_string(), json!(a.db.doc_list(k)?));
+        }
+        let state: Vec<(String, String)> = a.db.with(|c| {
+            let mut st = c.prepare("SELECT key,value FROM kv WHERE key LIKE 'source:%'")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.filter_map(|r| r.ok()).collect())
+        })?;
+        Ok(json!({
+            "ondaria": "configuration",
+            "version": env!("CARGO_PKG_VERSION"),
+            "exported_at": crate::db::now_str(),
+            "settings": a.settings(),
+            "docs": docs,
+            "state": state.into_iter().map(|(k, v)| (k, Value::String(v))).collect::<serde_json::Map<String, Value>>(),
+        }))
+    })
+    .await?;
+    let name = format!("ondaria-configuration-{}.json", chrono::Local::now().format("%Y-%m-%d"));
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\""))
+        .body(Body::from(serde_json::to_vec_pretty(&v)?))
+        .unwrap())
+}
+
+#[derive(Deserialize)]
+struct ImportReq {
+    data: Value,
+    /// Chemins à remplacer : [["/home/ancien/Musique", "/home/nouveau/Musique"], …]
+    #[serde(default)]
+    remap: Vec<(String, String)>,
+    /// Analyse seulement (rien n'est changé).
+    #[serde(default)]
+    dry: bool,
+}
+
+fn looks_like_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    (s.starts_with('/') && s.len() > 1 && !s.starts_with("//")) || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
+}
+
+fn remap_value(v: &mut Value, remap: &[(String, String)]) {
+    match v {
+        Value::String(s) => {
+            for (from, to) in remap {
+                let from = from.trim_end_matches(['/', '\\']);
+                if from.is_empty() {
+                    continue;
+                }
+                if let Some(rest) = s.strip_prefix(from) {
+                    if rest.is_empty() || rest.starts_with(['/', '\\']) {
+                        *s = format!("{}{rest}", to.trim_end_matches(['/', '\\']));
+                        break;
+                    }
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| remap_value(x, remap)),
+        Value::Object(o) => o.values_mut().for_each(|x| remap_value(x, remap)),
+        _ => {}
+    }
+}
+
+fn missing_paths(v: &Value, out: &mut std::collections::BTreeSet<String>) {
+    match v {
+        Value::String(s) if looks_like_path(s) && !std::path::Path::new(s).exists() => {
+            out.insert(s.clone());
+        }
+        Value::Array(a) => a.iter().for_each(|x| missing_paths(x, out)),
+        Value::Object(o) => o.values().for_each(|x| missing_paths(x, out)),
+        _ => {}
+    }
+}
+
+async fn config_import(State(app): S, me: Me, Json(req): Json<ImportReq>) -> R {
+    need(&me, Role::Admin)?;
+    let mut data = req.data;
+    if data.get("ondaria").and_then(|x| x.as_str()) != Some("configuration") {
+        return Err(ApiErr(StatusCode::BAD_REQUEST, "ce fichier n'est pas une configuration Ondaria".into()));
+    }
+    remap_value(&mut data, &req.remap);
+    // Ce qui n'existe pas sur cet ordinateur : les bibliothèques et dossiers de
+    // sources d'abord (à faire correspondre), puis tous les autres chemins.
+    let mut missing = std::collections::BTreeSet::new();
+    missing_paths(&data, &mut missing);
+    let docs = data.get("docs").cloned().unwrap_or(json!({}));
+    let mut roots: Vec<Value> = vec![];
+    for f in docs.get(K_FOLDERS).and_then(|x| x.as_array()).into_iter().flatten() {
+        if let Some(p) = f.get("path").and_then(|x| x.as_str()) {
+            if missing.contains(p) {
+                roots.push(json!({ "path": p, "what": "Bibliothèque" }));
+            }
+        }
+    }
+    for s in docs.get(K_SOURCES).and_then(|x| x.as_array()).into_iter().flatten() {
+        if let Some(p) = s.get("folder").and_then(|x| x.as_str()) {
+            if missing.contains(p) && s.get("origin").and_then(|x| x.as_str()) == Some("folder") {
+                let n = s.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                roots.push(json!({ "path": p, "what": format!("Source « {n} »") }));
+            }
+        }
+    }
+    let counts: serde_json::Map<String, Value> =
+        docs.as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), json!(v.as_array().map(|a| a.len()).unwrap_or(0)))).collect()).unwrap_or_default();
+    if req.dry {
+        return Ok(Json(json!({ "missing": missing, "roots": roots, "counts": counts, "version": data.get("version"), "exported_at": data.get("exported_at") })));
+    }
+
+    // Vérification de tout avant d'écrire quoi que ce soit
+    let mut parsed: Vec<(&str, Vec<(String, Value)>)> = vec![];
+    for k in ALL_KINDS.iter().filter(|k| **k != K_SETTINGS) {
+        let mut items = vec![];
+        for d in docs.get(*k).and_then(|x| x.as_array()).into_iter().flatten() {
+            let id = d.get("id").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(new_id);
+            let mut d = d.clone();
+            d["id"] = json!(id);
+            items.push((id, normalize(k, d)?));
+        }
+        parsed.push((k, items));
+    }
+    let new_settings: Option<Settings> = match data.get("settings") {
+        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| ApiErr(StatusCode::BAD_REQUEST, format!("réglages invalides : {e}")))?),
+        None => None,
+    };
+
+    let a = app.clone();
+    let who = author(&me);
+    let state = data.get("state").cloned();
+    blocking(move || -> anyhow::Result<()> {
+        // Filet de sécurité : sauvegarde complète juste avant
+        let dir = a.data_dir.join("sauvegardes");
+        std::fs::create_dir_all(&dir)?;
+        a.db.backup_to(&dir.join(format!("avant-import-{}.db", chrono::Local::now().format("%Y-%m-%d_%Hh%M%S"))))?;
+        for (k, items) in &parsed {
+            let keep: Vec<&String> = items.iter().map(|(id, _)| id).collect();
+            for old in a.db.doc_list(k)? {
+                if let Some(id) = old.get("id").and_then(|x| x.as_str()) {
+                    if !keep.iter().any(|x| x.as_str() == id) {
+                        a.db.doc_delete(k, id, &who)?;
+                    }
+                }
+            }
+            for (id, v) in items {
+                a.db.doc_put(k, id, v, &who)?;
+            }
+        }
+        if let Some(mut s) = new_settings {
+            // Le matériel son est propre à chaque ordinateur
+            let cur = a.settings();
+            s.output_device = cur.output_device;
+            s.mic.device = cur.mic.device;
+            a.save_settings(s, &who)?;
+        }
+        if let Some(Value::Object(st)) = state {
+            for (k, v) in st {
+                if let (true, Some(v)) = (k.starts_with("source:"), v.as_str()) {
+                    a.db.kv_set(&k, v);
+                }
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    for k in [K_STREAMS, K_FOLDERS, K_SOURCES] {
+        after_change(&app, k);
+    }
+    app.alert(format!("📦 Configuration importée par « {} »", me.name), false);
+    Ok(Json(json!({ "ok": true, "missing": missing, "counts": counts })))
+}
+
+// ------------------------------------------------------------------ Mises à jour
+
+async fn updates_state(State(app): S) -> R {
+    Ok(Json(json!(crate::update::state(&app))))
+}
+
+async fn updates_check(State(app): S) -> R {
+    let a = app.clone();
+    let st = blocking(move || crate::update::check(&a)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!(st)))
+}
+
+/// Lance l'installation en arrière-plan (l'interface suit l'avancement).
+async fn updates_install(State(app): S, me: Me) -> R {
+    need(&me, Role::Admin)?;
+    let a = app.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = crate::update::install(&a) {
+            tracing::warn!("mise à jour : {e:#}");
+        }
+    });
+    ok()
+}
+
+/// Ouvre le paquet téléchargé avec l'installateur du système (sur cet ordinateur).
+async fn updates_open(State(app): S, me: Me) -> R {
+    need(&me, Role::Admin)?;
+    let st = crate::update::state(&app);
+    if st.downloaded.is_empty() || !std::path::Path::new(&st.downloaded).exists() {
+        return Err(ApiErr(StatusCode::NOT_FOUND, "aucun fichier téléchargé".into()));
+    }
+    crate::open_browser(&st.downloaded);
+    ok()
+}
+
 async fn backup(State(app): S, me: Me, _h: HeaderMap) -> Result<Response, ApiErr> {
     need(&me, Role::Admin)?;
     let a = app.clone();
@@ -1071,6 +1660,54 @@ async fn backup(State(app): S, me: Me, _h: HeaderMap) -> Result<Response, ApiErr
         .unwrap())
 }
 
+#[derive(Deserialize)]
+struct SaveQuery {
+    name: String,
+}
+
+/// Fenêtre de l'application : les téléchargements y sont enregistrés directement
+/// dans le dossier « Téléchargements » (la fenêtre ne sait pas les gérer elle-même).
+/// Réservé à l'ordinateur de la radio.
+async fn desktop_save(me: Me, ConnectInfo(addr): ConnectInfo<SocketAddr>, h: HeaderMap, Query(q): Query<SaveQuery>, body: bytes::Bytes) -> R {
+    if me.id != "local" && !is_local(&addr, &h) {
+        return Err(ApiErr(StatusCode::FORBIDDEN, "réservé à l'ordinateur de la radio".into()));
+    }
+    let safe: String = q.name.chars().map(|c| if c.is_alphanumeric() || "-_. ()".contains(c) { c } else { '_' }).collect();
+    let safe = safe.trim_start_matches('.').to_string();
+    let safe = if safe.is_empty() { "ondaria-fichier".to_string() } else { safe };
+    let dir = dirs::download_dir().or_else(dirs::home_dir).ok_or_else(|| ApiErr(StatusCode::INTERNAL_SERVER_ERROR, "dossier Téléchargements introuvable".into()))?;
+    tokio::fs::create_dir_all(&dir).await?;
+    // jamais d'écrasement : « nom (2).json »…
+    let p = Path::new(&safe);
+    let (stem, ext) = (p.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default(), p.extension().map(|x| format!(".{}", x.to_string_lossy())).unwrap_or_default());
+    let mut dest = dir.join(&safe);
+    let mut n = 2;
+    while dest.exists() {
+        dest = dir.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    tokio::fs::write(&dest, &body).await?;
+    Ok(Json(json!({ "path": dest, "dir": dir })))
+}
+
+#[derive(Deserialize)]
+struct RevealReq {
+    path: String,
+}
+
+/// Ouvre le dossier qui contient un fichier enregistré par Ondaria.
+async fn desktop_reveal(me: Me, ConnectInfo(addr): ConnectInfo<SocketAddr>, h: HeaderMap, Json(r): Json<RevealReq>) -> R {
+    if me.id != "local" && !is_local(&addr, &h) {
+        return Err(ApiErr(StatusCode::FORBIDDEN, "réservé à l'ordinateur de la radio".into()));
+    }
+    let p = Path::new(&r.path);
+    let dir = if p.is_dir() { p.to_path_buf() } else { p.parent().map(Path::to_path_buf).unwrap_or_default() };
+    if dir.is_dir() {
+        crate::open_browser(&dir.to_string_lossy());
+    }
+    ok()
+}
+
 /// Un second lancement d'Ondaria demande de réafficher la fenêtre existante.
 async fn desktop_show() -> R {
     #[cfg(feature = "bureau")]
@@ -1081,6 +1718,201 @@ async fn desktop_show() -> R {
 }
 
 // ------------------------------------------------------------------ Annonce de l'heure
+
+// ------------------------------------------------------------------ Outils embarqués, voix, Studio
+
+async fn tools_status(State(app): S) -> R {
+    let d = app.data_dir.clone();
+    Ok(Json(json!(blocking(move || crate::tools::status(&d)).await)))
+}
+
+async fn tools_install(State(app): S, me: Me, AxPath(id): AxPath<String>) -> R {
+    need(&me, Role::Admin)?;
+    let d = app.data_dir.clone();
+    blocking(move || crate::tools::install(&d, &id)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    ok()
+}
+
+async fn tools_remove(State(app): S, me: Me, AxPath(id): AxPath<String>) -> R {
+    need(&me, Role::Admin)?;
+    let d = app.data_dir.clone();
+    blocking(move || crate::tools::uninstall(&d, &id)).await?;
+    ok()
+}
+
+async fn voices_list(State(app): S) -> R {
+    let d = app.data_dir.clone();
+    let v = blocking(move || crate::tools::catalogue(&d)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!(v)))
+}
+
+async fn voice_install(State(app): S, me: Me, AxPath(key): AxPath<String>) -> R {
+    need(&me, Role::Programmer)?;
+    let d = app.data_dir.clone();
+    let sp = blocking(move || crate::tools::voice_model(&d, &key).map(|_| crate::tools::voice_speakers(&d, &key)))
+        .await
+        .map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!({ "speakers": sp })))
+}
+
+async fn voice_remove(State(app): S, me: Me, AxPath(key): AxPath<String>) -> R {
+    need(&me, Role::Programmer)?;
+    if key == crate::tools::DEFAULT_VOICE {
+        return Err(ApiErr(StatusCode::BAD_REQUEST, "la voix par défaut est gardée".into()));
+    }
+    crate::tools::voice_remove(&app.data_dir, &key)?;
+    ok()
+}
+
+async fn studio_meta(State(app): S) -> R {
+    let d = app.data_dir.clone();
+    let installed: Vec<Value> = blocking(move || {
+        let mut v: Vec<Value> = std::fs::read_dir(crate::tools::voices_dir(&d))
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".onnx").map(String::from))
+                    .map(|k| json!({ "key": k, "speakers": crate::tools::voice_speakers(&d, &k) }))
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
+        v
+    })
+    .await;
+    Ok(Json(json!({
+        "styles": crate::audio::synth::STYLES.iter().map(|(id, l, d)| json!({ "id": id, "label": l, "desc": d })).collect::<Vec<_>>(),
+        "effects": crate::audio::synth::EFFECTS.iter().map(|(id, l)| json!({ "id": id, "label": l })).collect::<Vec<_>>(),
+        "voices": installed,
+        "default_voice": crate::tools::DEFAULT_VOICE,
+        "piper": crate::tools::piper_path(&app.data_dir).is_some(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct PreviewReq {
+    /// « synth:pop », « fx:ding », ou vide pour une voix
+    #[serde(default)]
+    what: String,
+    #[serde(default)]
+    variation: u32,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    voice: crate::voice::VoiceOpts,
+    /// Création complète à écouter avant de l'enregistrer
+    #[serde(default)]
+    mix: Option<crate::studio::MixOpts>,
+}
+
+async fn studio_preview(State(app): S, me: Me, Json(r): Json<PreviewReq>) -> R {
+    need(&me, Role::Host)?;
+    let a = app.clone();
+    let p = blocking(move || match r.mix {
+        Some(m) => crate::studio::express(&a, &r.text, &r.voice, &m),
+        None => crate::studio::preview(&a, &r.what, r.variation, &r.text, &r.voice),
+    })
+    .await
+    .map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!({ "path": p })))
+}
+
+#[derive(Deserialize)]
+struct FileQuery {
+    path: String,
+}
+
+/// Écoute dans le navigateur d'un fichier fabriqué par Ondaria (dossier des données seulement).
+async fn studio_file(State(app): S, Query(q): Query<FileQuery>) -> Result<Response, ApiErr> {
+    let base = std::fs::canonicalize(&app.data_dir)?;
+    let p = std::fs::canonicalize(&q.path).map_err(|_| ApiErr(StatusCode::NOT_FOUND, "fichier introuvable".into()))?;
+    if !p.starts_with(&base) {
+        return Err(ApiErr(StatusCode::FORBIDDEN, "fichier hors du dossier d'Ondaria".into()));
+    }
+    let bytes = tokio::fs::read(&p).await?;
+    let mime = mime_guess::from_path(&p).first_or_octet_stream();
+    Ok(Response::builder().header(header::CONTENT_TYPE, mime.as_ref()).header(header::CACHE_CONTROL, "no-store").body(Body::from(bytes)).unwrap())
+}
+
+async fn studio_usage(State(app): S) -> R {
+    let a = app.clone();
+    Ok(Json(json!(blocking(move || crate::studio::usage(&a)).await)))
+}
+
+async fn studio_clean(State(app): S, me: Me, AxPath(what): AxPath<String>) -> R {
+    need(&me, Role::Programmer)?;
+    let a = app.clone();
+    let (n, bytes) = blocking(move || crate::studio::clean(&a, &what)).await?;
+    Ok(Json(json!({ "count": n, "bytes": bytes })))
+}
+
+async fn studio_refs(State(app): S, AxPath(id): AxPath<String>) -> R {
+    let c: crate::studio::Creation = app.db.doc_get_typed(K_CREATIONS, &id).ok_or_else(|| ApiErr(StatusCode::NOT_FOUND, "création introuvable".into()))?;
+    let a = app.clone();
+    let refs = blocking(move || crate::studio::references(&a, &c.file)).await;
+    Ok(Json(json!({ "references": refs })))
+}
+
+#[derive(Deserialize)]
+struct DeleteCreationReq {
+    #[serde(default)]
+    with_file: bool,
+}
+
+async fn studio_delete(State(app): S, me: Me, AxPath(id): AxPath<String>, Json(r): Json<DeleteCreationReq>) -> R {
+    need(&me, Role::Programmer)?;
+    let a = app.clone();
+    let who = author(&me);
+    let bytes = blocking(move || crate::studio::delete_creation(&a, &id, r.with_file, &who)).await?;
+    Ok(Json(json!({ "bytes": bytes })))
+}
+
+async fn studio_render(State(app): S, me: Me, AxPath(id): AxPath<String>) -> R {
+    need(&me, Role::Programmer)?;
+    let a = app.clone();
+    let who = author(&me);
+    let c = blocking(move || crate::studio::render_and_save(&a, &id, &who)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!(c)))
+}
+
+#[derive(Deserialize)]
+struct ExpressReq {
+    text: String,
+    #[serde(default)]
+    voice: crate::voice::VoiceOpts,
+    #[serde(default)]
+    mix: crate::studio::MixOpts,
+    /// « overlay » (par-dessus, musique baissée), « now », « next »
+    #[serde(default)]
+    mode: String,
+    #[serde(default = "default_duck")]
+    duck_db: f32,
+}
+fn default_duck() -> f32 {
+    -14.0
+}
+
+async fn studio_express(State(app): S, me: Me, Json(r): Json<ExpressReq>) -> R {
+    need(&me, Role::Host)?;
+    let a = app.clone();
+    let text = r.text.clone();
+    let p = blocking(move || crate::studio::express(&a, &r.text, &r.voice, &r.mix)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    let a = app.clone();
+    let ps = p.to_string_lossy().to_string();
+    let mut it = blocking(move || {
+        let s = a.settings();
+        planner::item_from_path(&a, &ps, ItemKind::Voice, "Annonce express", &s)
+    })
+    .await
+    .ok_or_else(|| ApiErr(StatusCode::INTERNAL_SERVER_ERROR, "annonce introuvable".into()))?;
+    it.title = text.chars().take(60).collect();
+    it.no_crossfade = true;
+    match r.mode.as_str() {
+        "now" => app.engine.send(Cmd::PlayNow { items: vec![it], fade: 1.0 }),
+        "next" => app.engine.send(Cmd::InsertNext(vec![it])),
+        _ => app.engine.send(Cmd::Overlay { item: it, duck_db: r.duck_db }),
+    }
+    Ok(Json(json!({ "path": p })))
+}
 
 async fn annonces(State(app): S) -> R {
     let a = app.clone();

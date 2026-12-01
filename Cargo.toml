@@ -40,6 +40,7 @@ vorbis_rs = "0.5"
 cpal = { version = "0.15", optional = true }
 wry = { version = "0.58", optional = true }
 tao = { version = "0.38", optional = true }
+flate2 = "1"
 
 [profile.dev]
 debug = 0
@@ -63,5 +64,20 @@ assets = [
   ["target/release/ondaria", "usr/bin/", "755"],
   ["packaging/ondaria.desktop", "usr/share/applications/", "644"],
   ["ui/public/icon.svg", "usr/share/icons/hicolor/scalable/apps/ondaria.svg", "644"],
+  ["packaging/icons/ondaria-256.png", "usr/share/icons/hicolor/256x256/apps/ondaria.png", "644"],
   ["packaging/ondaria.service", "usr/lib/systemd/user/", "644"],
+]
+
+# Paquet RPM (cargo-generate-rpm). Les dépendances sont détectées automatiquement.
+[package.metadata.generate-rpm]
+name = "ondaria"
+license = "MIT"
+summary = "Automate de diffusion radio"
+group = "Applications/Multimedia"
+assets = [
+  { source = "target/release/ondaria", dest = "/usr/bin/ondaria", mode = "755" },
+  { source = "packaging/ondaria.desktop", dest = "/usr/share/applications/ondaria.desktop", mode = "644" },
+  { source = "ui/public/icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/ondaria.svg", mode = "644" },
+  { source = "packaging/icons/ondaria-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/ondaria.png", mode = "644" },
+  { source = "packaging/ondaria.service", dest = "/usr/lib/systemd/user/ondaria.service", mode = "644" },
 ]
