@@ -27,6 +27,12 @@ BIN=$ROOT/target/release/ondaria
 [[ -n "$TARGET" ]] && BIN=$ROOT/target/$TARGET/release/ondaria
 [[ "$OS" == "Windows" || "$OS" == "MINGW"* || "$OS" == "MSYS"* ]] && BIN=$BIN.exe
 
+# En compilation croisée (Mac Intel construit sur un Mac Apple…), c'est la cible
+# qui compte, pas la machine : sinon les fichiers des deux Mac portent le même nom.
+case "${TARGET%%-*}" in
+  x86_64)  MACHINE=x86_64 ;;
+  aarch64) MACHINE=aarch64 ;;
+esac
 case "$MACHINE" in
   x86_64|amd64)  DEBARCH=amd64;   APPARCH=x86_64;  RPMARCH=x86_64 ;;
   aarch64|arm64) DEBARCH=arm64;   APPARCH=aarch64; RPMARCH=aarch64 ;;
