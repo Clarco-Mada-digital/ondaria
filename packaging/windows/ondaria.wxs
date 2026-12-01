@@ -5,6 +5,7 @@
   <Product Id="*"
            Name="Ondaria"
            Language="1036"
+           Codepage="1252"
            Version="$(var.Version)"
            Manufacturer="Ondaria"
            UpgradeCode="80df941a-12f2-4874-9848-578e0155563f">
@@ -16,7 +17,8 @@
              Platform="x64"
              Description="Automate de diffusion radio" />
 
-    <MajorUpgrade DowngradeErrorMessage="Une version plus récente d'Ondaria est déjà installée." />
+    <!-- (texte sans accents : WiX 3 les refuse parfois dans ce message) -->
+    <MajorUpgrade DowngradeErrorMessage="Une version plus recente d'Ondaria est deja installee." />
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="OndariaIcon" SourceFile="packaging\icons\ondaria.ico" />
