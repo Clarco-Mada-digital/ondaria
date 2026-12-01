@@ -1,6 +1,6 @@
 [package]
 name = "ondaria"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Ondaria — automate de diffusion radio, léger, fiable et pilotable à distance"
 license = "MIT"
