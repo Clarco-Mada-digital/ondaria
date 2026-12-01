@@ -237,12 +237,19 @@ PY
 # ── Linux : Flatpak ──────────────────────────────────────────────────────────
 pack_flatpak() {
   is_linux || { skip flatpak "système non Linux"; return; }
-  if ! have flatpak-builder; then
-    if have flatpak; then
-      skip flatpak "flatpak-builder absent (flatpak install --user flathub org.flatpak.Builder ; ou sudo apt install flatpak-builder)"
-    else
-      skip flatpak "Flatpak non installé"
-    fi
+  # De préférence le flatpak-builder de Flathub (toujours à jour) : celui des
+  # distributions anciennes (Ubuntu 22.04…) appelle encore « appstream-compose »,
+  # absent des environnements GNOME récents.
+  local builder=()
+  if have flatpak && { flatpak info --user org.flatpak.Builder >/dev/null 2>&1 || flatpak info org.flatpak.Builder >/dev/null 2>&1; }; then
+    builder=(flatpak run org.flatpak.Builder)
+  elif have flatpak-builder; then
+    builder=(flatpak-builder)
+  elif have flatpak; then
+    skip flatpak "flatpak-builder absent (flatpak install --user flathub org.flatpak.Builder)"
+    return
+  else
+    skip flatpak "Flatpak non installé"
     return
   fi
   local repo=$OUT/flatpak-repo build=$OUT/flatpak-build
@@ -267,7 +274,7 @@ PY
   flatpak remotes 2>/dev/null | grep -q '^flathub' && extra+=(--install-deps-from=flathub)
 
   say "▸ Assemblage du Flatpak (télécharge l'environnement GNOME au premier passage)"
-  flatpak-builder --user --force-clean --repo="$repo" "${extra[@]}" "$build" "$manifest"
+  "${builder[@]}" --user --force-clean --repo="$repo" "${extra[@]}" "$build" "$manifest"
   flatpak build-bundle "$repo" "$OUT/ondaria-v$VERSION-linux-$APPARCH.flatpak" org.ondaria.Ondaria
   say "✓ ondaria-v$VERSION-linux-$APPARCH.flatpak"
 }

@@ -13,9 +13,14 @@
     </p>
   </description>
   <launchable type="desktop-id">org.ondaria.Ondaria.desktop</launchable>
+  <developer id="io.github.clarco-mada-digital">
+    <name>Clarco Mada Digital</name>
+  </developer>
   <url type="homepage">https://github.com/Clarco-Mada-digital/ondaria</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.2" date="2026-12-01"/>
+    <release version="0.1.1" date="2026-12-01"/>
     <release version="0.1.0" date="2026-11-30"/>
   </releases>
 </component>

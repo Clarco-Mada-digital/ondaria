@@ -77,6 +77,8 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
+          # flatpak-builder d'Ubuntu 22.04 trop ancien pour GNOME 49 : celui de Flathub
+          flatpak install --user -y --noninteractive flathub org.flatpak.Builder
           ./packaging/pack.sh flatpak
 
       - name: Paquets (macOS)
