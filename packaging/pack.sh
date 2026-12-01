@@ -162,7 +162,11 @@ pack_appimage() {
 HERE=$(dirname "$(readlink -f "$0")")
 # Les bibliothèques embarquées passent avant celles du système.
 export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH"
-export WEBKIT_EXEC_PATH="$HERE/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1${WEBKIT_EXEC_PATH:+:$WEBKIT_EXEC_PATH}"
+# WebKit cherche ses programmes annexes à « ././/lib/…/webkit2gtk-4.1 » (chemin
+# corrigé dans la bibliothèque embarquée) : on se place donc dans « usr ».
+# Le dossier d'origine reste connu d'Ondaria pour les chemins relatifs (--data).
+export ONDARIA_CWD="$PWD"
+cd "$HERE/usr" || exit 1
 exec "$HERE/usr/bin/ondaria" "$@"
 EOF
   chmod +x "$appdir/AppRun"
@@ -194,8 +198,34 @@ EOF
     export DEPLOY_GTK_VERSION=3
     export APPIMAGE_EXTRACT_AND_RUN=1
     export OUTPUT
-    "$ld" --appdir "$appdir" --plugin gtk --output appimage >"$OUT/appimage.log" 2>&1 || {
+    # 1. on rassemble les bibliothèques…
+    "$ld" --appdir "$appdir" --plugin gtk >"$OUT/appimage.log" 2>&1 || {
       tail -30 "$OUT/appimage.log"; return 1; }
+    # 2. …on corrige le chemin des programmes annexes de WebKit, écrit en dur
+    #    (« /usr/lib/…/webkit2gtk-4.1 ») : sinon la bibliothèque embarquée lance
+    #    ceux du système, d'une autre version, et la fenêtre reste vide.
+    #    Même longueur : « /usr » → « ././ », relatif au dossier « usr » (voir AppRun).
+    local lib; lib=$(readlink -f "$appdir/usr/lib/libwebkit2gtk-4.1.so.0")
+    [[ -f "$lib" ]] || { warn "libwebkit2gtk-4.1 absente de l'AppImage"; return 1; }
+    python3 - "$lib" "$MACHINE" <<'PY'
+import sys
+p, arch = sys.argv[1], sys.argv[2]
+old = f"/usr/lib/{arch}-linux-gnu/webkit2gtk-4.1".encode()
+new = f"././/lib/{arch}-linux-gnu/webkit2gtk-4.1".encode()
+assert len(old) == len(new)
+b = open(p, "rb").read()
+n = b.count(old)
+if n == 0:
+    sys.exit("chemin WebKit introuvable dans " + p)
+open(p, "wb").write(b.replace(old, new))
+print(f"  WebKit : {n} chemin(s) corrigé(s)")
+PY
+    # 3. …puis on fabrique l'AppImage, et on vérifie que la correction est restée.
+    "$ld" --appdir "$appdir" --output appimage >>"$OUT/appimage.log" 2>&1 || {
+      tail -30 "$OUT/appimage.log"; return 1; }
+    if grep -qa "/usr/lib/$MACHINE-linux-gnu/webkit2gtk-4.1" "$lib"; then
+      warn "la bibliothèque WebKit a été remplacée : AppImage non fiable"; return 1
+    fi
   )
   local produced
   produced=$(find "$OUT" -maxdepth 1 -name '*.AppImage' -newer "$appdir/AppRun" | head -1)

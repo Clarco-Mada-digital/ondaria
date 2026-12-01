@@ -42,7 +42,16 @@ fn parse_args() -> Args {
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
         match x.as_str() {
-            "--data" | "-d" => a.data = it.next().map(PathBuf::from),
+            "--data" | "-d" => {
+                a.data = it.next().map(|d| {
+                    // AppImage : le lanceur change de dossier, on garde le chemin d'origine
+                    let p = PathBuf::from(d);
+                    match std::env::var_os("ONDARIA_CWD") {
+                        Some(cwd) if p.is_relative() => PathBuf::from(cwd).join(p),
+                        _ => p,
+                    }
+                })
+            }
             "--port" | "-p" => a.port = it.next().and_then(|p| p.parse().ok()),
             "--no-browser" | "--serveur" | "--headless" => a.open_browser = false,
             "--token" => a.print_token = true,
