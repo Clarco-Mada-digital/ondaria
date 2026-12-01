@@ -99,8 +99,9 @@ pack_zip() {
   cp "$BIN" "$stage/"
   cp README.md "$stage/"
   : > "$stage/ondaria.portable.exemple"
-  (cd "$OUT/pkg" && { have zip && zip -qr "$OUT/$name" ondaria || python3 -c "
-import shutil,sys; shutil.make_archive('$OUT/${name%.zip}','zip','$OUT/pkg')"; })
+  # Chemins relatifs pour Python : sous Windows (Git Bash), il ne comprend pas « /d/a/… »
+  (cd "$OUT/pkg" && { have zip && zip -qr "../$name" ondaria || python3 -c "
+import shutil; shutil.make_archive('../${name%.zip}', 'zip', '.')"; })
   say "✓ $name"
 }
 
