@@ -36,15 +36,15 @@
     </Directory>
 
     <ComponentGroup Id="OndariaFiles" Directory="INSTALLDIR">
-      <Component Id="MainExecutable" Guid="4b7e5733-938d-410b-84af-9ec830975dc2">
+      <Component Id="MainExecutable" Guid="4b7e5733-938d-410b-84af-9ec830975dc2" Win64="yes">
         <File Id="OndariaExe" Source="$(var.Binary)" KeyPath="yes" />
       </Component>
-      <Component Id="ReadmeFile" Guid="54600e04-9ab6-4a99-a892-3abff97f75bc">
+      <Component Id="ReadmeFile" Guid="54600e04-9ab6-4a99-a892-3abff97f75bc" Win64="yes">
         <File Id="Readme" Source="README.md" />
       </Component>
     </ComponentGroup>
 
-    <Component Id="ApplicationShortcut" Directory="AppMenuFolder" Guid="45e69830-31ee-44c0-93e5-8e4411d837e6">
+    <Component Id="ApplicationShortcut" Directory="AppMenuFolder" Guid="45e69830-31ee-44c0-93e5-8e4411d837e6" Win64="yes">
       <Shortcut Id="StartMenuShortcut"
                 Name="Ondaria"
                 Description="Automate de diffusion radio"
@@ -52,7 +52,8 @@
                 WorkingDirectory="INSTALLDIR"
                 Icon="OndariaIcon" />
       <RemoveFolder Id="RemoveAppMenuFolder" On="uninstall" />
-      <RegistryValue Root="HKMU" Key="Software\Ondaria" Name="installed"
+      <!-- installation pour toute la machine : registre HKLM (ICE57) -->
+      <RegistryValue Root="HKLM" Key="Software\Ondaria" Name="installed"
                      Type="integer" Value="1" KeyPath="yes" />
     </Component>
 
