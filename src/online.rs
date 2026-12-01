@@ -154,7 +154,8 @@ fn download(app: &App, url: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(&d)?;
     let before: std::collections::HashSet<PathBuf> = crate::rules::list_files(&d, false).into_iter().collect();
     let mut cmd = crate::links::ytdlp(&app.data_dir, url)?;
-    cmd.args(["--no-progress", "--no-playlist", "--print", "after_move:filepath"])
+    // L'identifiant d'abord (pour retrouver un fichier déjà téléchargé), puis le chemin final
+    cmd.args(["--no-progress", "--no-playlist", "--no-simulate", "--print", "before_dl:%(id)s", "--print", "after_move:filepath"])
         .args(["-o", &d.join("%(title).90B [%(id)s].%(ext)s").to_string_lossy()]);
     if crate::tools::which("ffmpeg").is_some() {
         cmd.args(["-x", "--audio-format", "mp3", "--audio-quality", "2"]);
@@ -165,17 +166,26 @@ fn download(app: &App, url: &str) -> Result<PathBuf> {
     if !out.status.success() {
         anyhow::bail!("{}", crate::links::ytdlp_error(&out.stderr));
     }
-    let printed = String::from_utf8_lossy(&out.stdout).lines().rev().map(str::trim).find(|l| !l.is_empty()).map(PathBuf::from);
-    let path = printed
-        .filter(|p| p.is_file())
-        .or_else(|| crate::rules::list_files(&d, false).into_iter().find(|p| !before.contains(p)))
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let lines: Vec<&str> = stdout.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let vid = lines.first().filter(|l| !l.contains(['/', '\\'])).map(|s| format!("[{s}]"));
+    let files = crate::rules::list_files(&d, false);
+    let path = lines
+        .iter()
+        .rev()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+        .or_else(|| files.iter().find(|p| !before.contains(*p)).cloned())
+        // déjà téléchargé auparavant : on le retrouve par son identifiant
+        .or_else(|| vid.as_ref().and_then(|v| files.iter().find(|p| p.to_string_lossy().contains(v.as_str())).cloned()))
         .context("fichier téléchargé introuvable")?;
+    // la date d'arrivée sert au ménage : on la remet à maintenant (avant
+    // l'indexation, qui retient la date du fichier)
+    let _ = std::fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
     // dans la bibliothèque (pour l'analyse et les fondus), mais hors rotation
     let id = crate::library::ensure_file(&app.db, &path, None)?;
     let _ = app.db.with(|c| c.execute("UPDATE tracks SET enabled=0 WHERE id=?1", [id]));
     app.wake_analyzer();
-    // la date d'arrivée sert au ménage : on la remet à maintenant
-    let _ = std::fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
     Ok(path)
 }
 

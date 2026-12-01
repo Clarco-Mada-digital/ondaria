@@ -60,7 +60,9 @@
     clearTimeout(monitorTimer);
     monitorTimer = setTimeout(async () => {
       await act(() => post('/monitor', body)).catch(() => {});
-      monitorLocal = null;
+      // on laisse l'état en direct rattraper la valeur avant de le suivre à nouveau
+      setTimeout(() => { if (!monitorTimer) monitorLocal = null; }, 800);
+      monitorTimer = null;
     }, body.volume !== undefined ? 60 : 0);
   }
   let micHeld = null;
