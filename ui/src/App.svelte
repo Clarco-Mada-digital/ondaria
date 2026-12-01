@@ -130,6 +130,10 @@
         case 'next': return act(() => post('/player/skip'));
         case 'pause': return act(() => post('/player/pause', { paused: !st?.snapshot?.paused }));
         case 'micToggle': return act(() => post('/mic', { open: !st?.snapshot?.mic_open }));
+        case 'speakers': {
+          const m = !st?.monitor?.muted;
+          return act(() => post('/monitor', { muted: m }), m ? 'Haut-parleurs coupés (la diffusion continue)' : 'Son des haut-parleurs rétabli');
+        }
         case 'hour': return act(() => post('/annonces/maintenant'));
         case 'stopCarts':
           // Échap : d'abord le fond d'antenne (et le programme reprend), sinon les jingles
@@ -273,7 +277,7 @@
           {:else if st && !st.automation}<span class="chip warn">Automate en pause</span>{/if}
           {#if st?.monitor?.enabled}
             <span class="chip monitor" class:warn={st.monitor.muted} title="Haut-parleurs de l'ordinateur de la radio. N'agit pas sur la diffusion Internet : les auditeurs entendent toujours l'antenne.">
-              <button class="ghost icon" onclick={() => setMonitor({ muted: !st.monitor.muted })} title={st.monitor.muted ? 'Rétablir le son des haut-parleurs' : 'Couper le son des haut-parleurs'}>
+              <button class="ghost icon" onclick={() => setMonitor({ muted: !st.monitor.muted })} title={(st.monitor.muted ? 'Rétablir le son des haut-parleurs' : 'Couper le son des haut-parleurs') + ` (${keyOf('speakers')})`}>
                 <Icon name={st.monitor.muted || monitorVol === 0 ? 'mute' : 'volume'} size={15} />
               </button>
               <input type="range" min="0" max="100" value={Math.round(monitorVol * 100)} oninput={(e) => setMonitor({ volume: e.currentTarget.value / 100, muted: false })} aria-label="Volume des haut-parleurs" />

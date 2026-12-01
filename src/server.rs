@@ -412,6 +412,9 @@ struct PlayReq {
     mode: String,
     #[serde(default = "two")]
     fade: f32,
+    /// Déposé dans la file : juste avant ce titre
+    #[serde(default)]
+    before: Option<u64>,
 }
 fn two() -> f32 {
     2.0
@@ -442,7 +445,14 @@ async fn play(State(app): S, me: Me, Json(r): Json<PlayReq>) -> R {
     match r.mode.as_str() {
         "now" => app.engine.send(Cmd::PlayNow { items: vec![it], fade: r.fade }),
         "next" => app.engine.send(Cmd::InsertNext(vec![it])),
-        _ => app.engine.send(Cmd::Enqueue(vec![it])),
+        _ => {
+            let at = r.before.and_then(|b| app.engine.snapshot.read().queue.iter().position(|q| q.uid == b));
+            let uid = it.uid;
+            app.engine.send(Cmd::Enqueue(vec![it]));
+            if let Some(to) = at {
+                app.engine.send(Cmd::Move { uid, to });
+            }
+        }
     }
     ok()
 }
@@ -1269,12 +1279,16 @@ struct OnlineFetchReq {
     /// « queue » (défaut), « next », « now », « none » (seulement télécharger)
     #[serde(default)]
     mode: String,
+    /// Glissé dans la file : à placer juste avant ce titre (sinon à la fin)
+    #[serde(default)]
+    before: Option<u64>,
 }
 
 async fn online_fetch(State(app): S, me: Me, Json(r): Json<OnlineFetchReq>) -> R {
     need(&me, Role::Host)?;
     let mode = if r.mode.is_empty() { "queue".to_string() } else { r.mode };
-    let job = crate::online::start(app.clone(), r.url, r.title, mode, |a, path, mode| {
+    let before = r.before;
+    let job = crate::online::start(app.clone(), r.url, r.title, mode, move |a, path, mode| {
         if mode == "none" {
             return;
         }
@@ -1283,7 +1297,15 @@ async fn online_fetch(State(app): S, me: Me, Json(r): Json<OnlineFetchReq>) -> R
         match mode {
             "now" => a.engine.send(Cmd::PlayNow { items: vec![it], fade: 2.0 }),
             "next" => a.engine.send(Cmd::InsertNext(vec![it])),
-            _ => a.engine.send(Cmd::Enqueue(vec![it])),
+            _ => {
+                // position voulue : avant le titre sur lequel on l'a déposé, s'il est toujours là
+                let at = before.and_then(|b| a.engine.snapshot.read().queue.iter().position(|q| q.uid == b));
+                let uid = it.uid;
+                a.engine.send(Cmd::Enqueue(vec![it]));
+                if let Some(to) = at {
+                    a.engine.send(Cmd::Move { uid, to });
+                }
+            }
         }
     })
     .map_err(|e| ApiErr(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
@@ -1654,6 +1676,40 @@ fn missing_paths(v: &Value, out: &mut std::collections::BTreeSet<String>) {
     }
 }
 
+/// Ce que l'import changera dans la bibliothèque : titres qui ne passeront
+/// plus à l'antenne (leur dossier disparaît) et titres qui changeront de catégorie.
+fn import_impact(app: &App, docs: &Value) -> anyhow::Result<Value> {
+    let arr = |k: &str| docs.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let new_folders: Vec<(String, String)> = arr(K_FOLDERS)
+        .iter()
+        .filter_map(|f| Some((f.get("id")?.as_str()?.to_string(), f.get("category").and_then(|c| c.as_str()).unwrap_or("").to_string())))
+        .collect();
+    let new_cats: std::collections::HashSet<String> =
+        arr(K_CATEGORIES).iter().filter_map(|c| c.get("name").and_then(|n| n.as_str()).map(|n| n.to_lowercase())).collect();
+    let ids: std::collections::HashSet<&str> = new_folders.iter().map(|(i, _)| i.as_str()).collect();
+    let rows: Vec<(String, String)> = app.db.with(|c| {
+        let mut st = c.prepare("SELECT folder_id, category FROM tracks WHERE missing=0 AND folder_id IS NOT NULL")?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(|x| x.ok()).collect();
+        Ok(v)
+    })?;
+    let old_cat = |fid: &str| app.db.doc_get_typed::<Folder>(K_FOLDERS, fid).map(|f| f.category).unwrap_or_default();
+    let mut olds: std::collections::HashMap<String, String> = Default::default();
+    let (mut detached, mut reclassed) = (0, 0);
+    for (fid, cat) in &rows {
+        if !ids.contains(fid.as_str()) {
+            detached += 1;
+            continue;
+        }
+        let new_cat = new_folders.iter().find(|(i, _)| i == fid).map(|(_, c)| c.as_str()).unwrap_or("");
+        let old = olds.entry(fid.clone()).or_insert_with(|| old_cat(fid));
+        let follows = cat.is_empty() || cat == old || (!new_cats.is_empty() && !new_cats.contains(&cat.to_lowercase()));
+        if follows && cat != new_cat {
+            reclassed += 1;
+        }
+    }
+    Ok(json!({ "detached": detached, "reclassed": reclassed }))
+}
+
 async fn config_import(State(app): S, me: Me, Json(req): Json<ImportReq>) -> R {
     need(&me, Role::Admin)?;
     let mut data = req.data;
@@ -1685,7 +1741,10 @@ async fn config_import(State(app): S, me: Me, Json(req): Json<ImportReq>) -> R {
     let counts: serde_json::Map<String, Value> =
         docs.as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), json!(v.as_array().map(|a| a.len()).unwrap_or(0)))).collect()).unwrap_or_default();
     if req.dry {
-        return Ok(Json(json!({ "missing": missing, "roots": roots, "counts": counts, "version": data.get("version"), "exported_at": data.get("exported_at") })));
+        let a = app.clone();
+        let d = docs.clone();
+        let impact = blocking(move || import_impact(&a, &d)).await.unwrap_or(json!(null));
+        return Ok(Json(json!({ "missing": missing, "roots": roots, "counts": counts, "library": impact, "version": data.get("version"), "exported_at": data.get("exported_at") })));
     }
 
     // Vérification de tout avant d'écrire quoi que ce soit

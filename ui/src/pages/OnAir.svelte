@@ -14,7 +14,8 @@
   let picked = $state(null); // élément cliqué sur la bande
   let pickPos = $state({ x: 0, y: 0 });
   let addOpen = $state(false);
-  let onlineOpen = $state(false);
+  let rightTab = $state('cart'); // panneau de droite : Cartwall ou recherche en ligne
+  let online; // composant de recherche en ligne
   let categories = $state([]);
   let fillCat = $state('');
   let nextShows = $state([]);
@@ -103,6 +104,50 @@
     const to = d.target > d.from ? d.target - 1 : d.target;
     if (to !== d.from) moveTo(d.uid, to);
   }
+  // Glisser un résultat de recherche en ligne (ou un fichier téléchargé) dans la file
+  let odrag = $state(null); // { item, label, x, y, x0, y0, moved, target, over }
+  function odStart(item, e) {
+    if (e.pointerType === 'touch') return; // au doigt : boutons +, la liste doit pouvoir défiler
+    const label = item.kind === 'hit' ? item.hit.title : item.file.title || item.file.name;
+    odrag = { item, label, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, moved: false, target: queue.length, over: false };
+    window.addEventListener('pointermove', odMove);
+    window.addEventListener('pointerup', odUp, { once: true });
+    window.addEventListener('pointercancel', odCancel, { once: true });
+  }
+  function odMove(e) {
+    if (!odrag) return;
+    if (!odrag.moved && Math.hypot(e.clientX - odrag.x0, e.clientY - odrag.y0) < 6) return;
+    odrag.moved = true;
+    e.preventDefault();
+    odrag.x = e.clientX;
+    odrag.y = e.clientY;
+    const r = qListEl?.getBoundingClientRect();
+    odrag.over = !!r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top - 20 && e.clientY <= r.bottom + 20;
+    let t = queue.length;
+    for (let k = 0; k < queue.length; k++) {
+      const rr = qRows[k]?.getBoundingClientRect();
+      if (rr && e.clientY < rr.top + rr.height / 2) { t = k; break; }
+    }
+    odrag.target = t;
+    if (odrag.over && r && e.clientY < r.top + 30) qListEl.scrollTop -= 10;
+    else if (odrag.over && r && e.clientY > r.bottom - 30) qListEl.scrollTop += 10;
+  }
+  function odCancel() {
+    window.removeEventListener('pointermove', odMove);
+    window.removeEventListener('pointerup', odUp);
+    odrag = null;
+  }
+  function odUp() {
+    window.removeEventListener('pointermove', odMove);
+    window.removeEventListener('pointercancel', odCancel);
+    const d = odrag;
+    odrag = null;
+    if (!d?.moved || !d.over) return;
+    const before = queue[d.target]?.uid;
+    if (d.item.kind === 'hit') online?.fetchHit(d.item.hit, 'queue', before);
+    else act(() => post('/player/play', { path: d.item.file.path, mode: 'queue', before }), 'Ajouté à la file');
+  }
+
   const fill = async () => {
     const r = await act(() => post('/queue/fill', { category: fillCat, count: 3 }));
     toast(r.added ? `${r.added} titre(s) ajouté(s)` : `Aucun titre disponible dans « ${fillCat} »`, r.added ? 'ok' : 'warn');
@@ -200,7 +245,7 @@
         <span class="chip">{queue.length} · {fmtDur(queueTotal, true)}</span>
         <div class="row right">
           <button onclick={() => (addOpen = true)}><Icon name="plus" size={15} /> Ajouter</button>
-          <button onclick={() => (onlineOpen = true)} title="Chercher un titre sur YouTube, SoundCloud… et l'ajouter à la file"><Icon name="globe" size={15} /> En ligne</button>
+          <button class:on={rightTab === 'online'} onclick={() => (rightTab = rightTab === 'online' ? 'cart' : 'online')} title="Chercher un titre sur YouTube, SoundCloud… et l'ajouter à la file"><Icon name="globe" size={15} /> En ligne</button>
           <div class="seg">
             <select bind:value={fillCat} style="border:0;border-radius:0" onfocus={loadCategories}>
               {#each categories as c}<option value={c.name} disabled={!c.count}>{c.name} ({c.count})</option>{/each}
@@ -210,11 +255,12 @@
           <button class="ghost" onclick={() => confirm('Vider la file ?') && act(() => post('/queue/clear'))} title="Vider"><Icon name="trash" size={15} /></button>
         </div>
       </div>
-      <div class="qlist" class:sorting={qdrag?.moved} bind:this={qListEl}>
+      <div class="qlist" class:sorting={qdrag?.moved} class:dropping={odrag?.over} bind:this={qListEl}>
         {#each queue as q, i (q.uid)}
           <div class="qrow" class:dragging={qdrag?.moved && qdrag.uid === q.uid}
             class:drop-before={qdrag?.moved && qdrag.target === i && qdrag.from !== i && qdrag.from !== i - 1}
-            class:drop-after={qdrag?.moved && i === queue.length - 1 && qdrag.target === queue.length && qdrag.from !== i}
+            class:drop-after={(qdrag?.moved && i === queue.length - 1 && qdrag.target === queue.length && qdrag.from !== i) || (odrag?.over && i === queue.length - 1 && odrag.target === queue.length)}
+            class:drop-in={odrag?.over && odrag.target === i}
             role="listitem" bind:this={qRows[i]} onpointerdown={(e) => qStart(e, q, i)}>
             <span class="grip" title="Glisser pour déplacer"><Icon name="grip" size={14} /></span>
             <span class="num eta">{fmtTime(q.eta)}</span>
@@ -236,8 +282,14 @@
         {/each}
       </div>
     </div>
-    <div class="panel">
-      <Cartwall />
+    <div class="panel col right-panel">
+      <div class="seg tabs">
+        <button class:on={rightTab === 'cart'} onclick={() => (rightTab = 'cart')}><Icon name="bolt" size={14} /> Cartwall</button>
+        <button class:on={rightTab === 'online'} onclick={() => (rightTab = 'online')}><Icon name="globe" size={14} /> En ligne</button>
+      </div>
+      <!-- caché plutôt que retiré : les touches du Cartwall restent actives -->
+      <div class:hidden={rightTab !== 'cart'}><Cartwall /></div>
+      {#if rightTab === 'online'}<OnlineSearch bind:this={online} ondragitem={odStart} />{/if}
     </div>
   </section>
 </div>
@@ -259,7 +311,9 @@
   </div>
 {/if}
 
-{#if onlineOpen}<OnlineSearch onclose={() => (onlineOpen = false)} />{/if}
+{#if odrag?.moved}
+  <div class="drag-ghost" style="left:{odrag.x + 12}px; top:{odrag.y + 8}px"><Icon name="globe" size={13} /> {odrag.label}</div>
+{/if}
 
 {#if addOpen}
   <FilePicker title="Ajouter à la file" onclose={() => (addOpen = false)} onpick={(p, tr) => addPath(p, tr)} />
@@ -309,6 +363,12 @@
   .qlist.sorting, .qlist.sorting .qrow { cursor: grabbing; user-select: none; }
   .qrow.drop-before::before, .qrow.drop-after::after { content: ''; position: absolute; left: 0; right: 0; height: 3px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 8px var(--accent); z-index: 2; }
   .qrow.drop-before::before { top: -2px; }
+  .qrow.drop-in::before { content: ''; position: absolute; left: 0; right: 0; top: -2px; height: 3px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 8px var(--accent); z-index: 2; }
+  .qlist.dropping { outline: 2px dashed rgba(var(--accent-rgb), .5); outline-offset: 2px; border-radius: 6px; min-height: 60px; }
+  .right-panel .tabs { align-self: flex-start; }
+  .hidden { display: none; }
+  .drag-ghost { position: fixed; z-index: 400; pointer-events: none; max-width: 300px; padding: 6px 10px; border-radius: 8px; background: var(--bg-2, var(--bg)); border: 1px solid var(--accent);
+    box-shadow: 0 10px 30px rgba(0,0,0,.4); font-size: .85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .qrow.drop-after::after { bottom: -2px; }
   .grip { touch-action: none; color: var(--ink-2); opacity: .35; display: grid; place-items: center; margin-right: -4px; }
   .qrow:hover .grip { opacity: .9; }

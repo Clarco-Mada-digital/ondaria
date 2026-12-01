@@ -1,14 +1,16 @@
 <script>
   // Recherche en ligne (YouTube, SoundCloud…) : on choisit, Ondaria télécharge
   // puis ajoute à la file. Les fichiers sont gardés quelques jours, sauf copie.
+  // Affichée dans la page Antenne, à côté du Cartwall : on peut glisser un
+  // résultat directement à sa place dans la file d'attente (`ondragitem`).
   import { onMount, onDestroy } from 'svelte';
-  import Modal from './Modal.svelte';
   import Icon from './Icon.svelte';
   import FilePicker from './FilePicker.svelte';
-  import { get, post, act, toast } from '../lib/api.svelte.js';
-  import { fmtDur, fmtBytes, onRadioComputer, saveDir } from '../lib/util.js';
+  import Dropdown from './Dropdown.svelte';
+  import { get, post, act, toast, docs } from '../lib/api.svelte.js';
+  import { fmtDur, fmtBytes, onRadioComputer, saveDir, basename } from '../lib/util.js';
 
-  let { onclose } = $props();
+  let { ondragitem } = $props();
 
   let tab = $state('search');
   let q = $state('');
@@ -19,9 +21,10 @@
   let jobs = $state([]);
   let cached = $state(null);
   let saving = $state(null); // liste de chemins à copier
+  let folders = $state([]);
   let timer;
 
-  const fmtDate = (s) => s ? `${s.slice(8, 10)}/${s.slice(5, 7)} ${s.slice(11, 16)}` : '';
+  const fmtDate = (s) => (s ? `${s.slice(8, 10)}/${s.slice(5, 7)} ${s.slice(11, 16)}` : '');
   const active = $derived(jobs.filter((j) => j.state === 'downloading'));
   const jobFor = (url) => jobs.find((j) => j.url === url);
 
@@ -47,12 +50,17 @@
   async function loadFiles() {
     cached = await get('/online/files').catch(() => cached);
   }
-  onMount(() => { loadJobs(); loadFiles(); });
+  onMount(() => {
+    loadJobs();
+    loadFiles();
+    docs.list('folders').then((f) => (folders = f.filter((x) => x.enabled !== false))).catch(() => {});
+  });
   onDestroy(() => clearTimeout(timer));
 
-  const MODE_TEXT = { queue: 'sera ajouté à la file', next: 'passera juste après le titre en cours', now: 'passera tout de suite', none: 'sera gardé dans « Téléchargés »' };
-  async function fetchHit(h, mode) {
-    await act(() => post('/online/fetch', { url: h.url, title: h.title, mode }), `Téléchargement lancé : « ${h.title} » ${MODE_TEXT[mode]} une fois prêt`);
+  const MODE_TEXT = { queue: 'sera ajouté à la file', next: 'passera juste après le titre en cours', none: 'sera gardé dans « Téléchargés »' };
+  /** Aussi appelée par la page Antenne quand on dépose un résultat dans la file. */
+  export async function fetchHit(h, mode, before) {
+    await act(() => post('/online/fetch', { url: h.url, title: h.title, mode, before }), `Téléchargement lancé : « ${h.title} » ${MODE_TEXT[mode]} une fois prêt`);
     loadJobs();
   }
   const playFile = (f, mode) => act(() => post('/player/play', { path: f.path, mode }), mode === 'next' ? 'Passera juste après' : 'Ajouté à la file');
@@ -68,13 +76,25 @@
     const r = await act(() => post('/cache/save', { paths, dest }));
     toast(r.copied ? `${r.copied} fichier(s) copié(s) dans ${r.dest} : ils ne seront pas effacés` : `Déjà présent(s) dans ${r.dest}`, 'ok', 6000);
   }
+  // Ranger dans la Bibliothèque : copie dans un dossier de la bibliothèque, qui
+  // lui donne sa catégorie ; le titre entre alors dans la rotation.
+  async function toLibrary(f, folder) {
+    const r = await act(() => post('/cache/save', { paths: [f.path], dest: folder.path }));
+    await post('/library/scan').catch(() => {});
+    toast(r.copied ? `« ${f.title || f.name} » rangé dans ${basename(folder.path)} (catégorie ${folder.category})` : `Déjà dans ${basename(folder.path)}`, 'ok', 6000);
+  }
   const openDir = (path) => act(() => post('/desktop/montrer', { path }));
+
+  function grab(e, item) {
+    if (e.button !== 0 || e.target.closest('button, a, input, select')) return;
+    ondragitem?.(item, e);
+  }
 </script>
 
-<Modal title="Recherche en ligne" {onclose} width={820}>
+<div class="online">
   <div class="seg">
     <button class:on={tab === 'search'} onclick={() => (tab = 'search')}><Icon name="search" size={14} /> Rechercher</button>
-    <button class:on={tab === 'files'} onclick={() => { tab = 'files'; loadFiles(); }}><Icon name="download" size={14} /> Téléchargés {#if cached?.files?.length}<span class="muted">({cached.files.length})</span>{/if}</button>
+    <button class:on={tab === 'files'} onclick={() => { tab = 'files'; loadFiles(); }}><Icon name="download" size={14} /> Téléchargés{#if cached?.files?.length}&nbsp;<span class="muted">({cached.files.length})</span>{/if}</button>
   </div>
 
   {#if active.length}
@@ -92,75 +112,82 @@
         <option value="youtube">YouTube</option>
         <option value="soundcloud">SoundCloud</option>
       </select>
-      <!-- svelte-ignore a11y_autofocus -->
-      <input class="grow" bind:value={q} placeholder="Titre, artiste… ou collez un lien (YouTube, Facebook, Vimeo…)" autofocus />
-      <button class="primary" disabled={searching || !q.trim()}><Icon name={searching ? 'refresh' : 'search'} size={14} /> {searching ? 'Recherche…' : 'Chercher'}</button>
+      <input class="grow" style="min-width:0" bind:value={q} placeholder="Titre, artiste… ou un lien" />
+      <button class="primary" disabled={searching || !q.trim()} title="Chercher"><Icon name={searching ? 'refresh' : 'search'} size={14} /></button>
     </form>
     <div class="results">
       {#each hits as h (h.id)}
         {@const j = jobFor(h.url)}
-        <div class="hit">
-          {#if h.thumbnail}<img src={h.thumbnail} alt="" loading="lazy" referrerpolicy="no-referrer" />{:else}<span class="thumb"><Icon name="music" /></span>{/if}
+        <div class="hit" role="listitem" onpointerdown={(e) => grab(e, { kind: 'hit', hit: h })} title="Glissez dans la file pour le placer où vous voulez">
+          {#if h.thumbnail}<img src={h.thumbnail} alt="" loading="lazy" referrerpolicy="no-referrer" draggable="false" />{:else}<span class="thumb"><Icon name="music" /></span>{/if}
           <div class="grow" style="min-width:0">
             <div class="ellipsis" title={h.title}><b>{h.title}</b></div>
             <div class="tiny muted ellipsis">{h.uploader}{h.duration ? ' · ' + fmtDur(h.duration) : ''}</div>
           </div>
           {#if j?.state === 'downloading'}
-            <span class="chip">téléchargement…</span>
+            <span class="chip">…</span>
           {:else if j?.state === 'done'}
-            <span class="chip ok"><Icon name="check" size={12} /> prêt</span>
+            <span class="chip ok"><Icon name="check" size={12} /></span>
           {:else}
             <div class="row acts">
-              <button class="small" onclick={() => fetchHit(h, 'queue')} title="Télécharger puis ajouter à la fin de la file"><Icon name="plus" size={13} /> File</button>
-              <button class="small" onclick={() => fetchHit(h, 'next')} title="Télécharger puis passer juste après le titre en cours"><Icon name="next" size={13} /> Après</button>
-              <button class="small ghost" onclick={() => fetchHit(h, 'none')} title="Seulement télécharger (onglet « Téléchargés »)"><Icon name="download" size={13} /></button>
+              <button class="small icon" onclick={() => fetchHit(h, 'queue')} title="Télécharger puis ajouter à la fin de la file"><Icon name="plus" size={13} /></button>
+              <button class="small icon" onclick={() => fetchHit(h, 'next')} title="Télécharger puis passer juste après le titre en cours"><Icon name="next" size={13} /></button>
+              <button class="small icon ghost" onclick={() => fetchHit(h, 'none')} title="Seulement télécharger (onglet « Téléchargés »)"><Icon name="download" size={13} /></button>
             </div>
           {/if}
         </div>
       {:else}
-        {#if searched && !searching}<div class="empty small">Aucun résultat.</div>{/if}
+        {#if searched && !searching}<div class="empty small">Aucun résultat.</div>
+        {:else}<div class="empty small">Cherchez un titre sur YouTube ou SoundCloud, puis cliquez sur <b>+</b> ou <b>glissez-le dans la file</b>.</div>{/if}
       {/each}
     </div>
-    <small class="muted">Le son est téléchargé avec l'outil intégré (yt-dlp), puis diffusé depuis le disque. Les fichiers sont effacés automatiquement au bout de {cached?.keep_days ?? 7} jour(s) (réglable dans Réglages), sauf si vous en gardez une copie. Ils ne passent pas tout seuls dans la rotation musicale.
-      <br />⚠ N'utilisez que des contenus que vous avez le droit de diffuser.</small>
-  {:else}
-    {#if cached}
-      <div class="row small muted">
-        <span class="grow">Effacés automatiquement {cached.keep_days} jour(s) après leur téléchargement.</span>
-        {#if cached.files.length}<button class="small" onclick={() => (saving = cached.files.map((f) => f.path))}><Icon name="save" size={13} /> Tout garder…</button>{/if}
-        {#if onRadioComputer()}<button class="small" onclick={() => openDir(cached.dir)}><Icon name="folder" size={13} /> Ouvrir le dossier</button>{/if}
-      </div>
-      <div class="results">
-        {#each cached.files as f (f.path)}
-          <div class="hit">
-            <span class="thumb"><Icon name="music" /></span>
-            <div class="grow" style="min-width:0">
-              <div class="ellipsis" title={f.name}><b>{f.title || f.name}</b></div>
-              <div class="tiny muted">{fmtDur(f.duration)} · {fmtBytes(f.size)} · reçu le {fmtDate(f.arrived)} · <span style="color:var(--warn)">effacé le {fmtDate(f.expires)}</span></div>
-            </div>
-            <div class="row acts">
-              <button class="small" onclick={() => playFile(f, 'queue')} title="Ajouter à la file"><Icon name="plus" size={13} /> File</button>
-              <button class="small" onclick={() => (saving = [f.path])} title="Garder une copie sur l'ordinateur (jamais effacée)"><Icon name="save" size={13} /> Garder</button>
-              <button class="small ghost danger" onclick={() => removeFile(f)} title="Effacer maintenant"><Icon name="trash" size={13} /></button>
-            </div>
+    <small class="muted tiny">Téléchargé avec l'outil intégré puis diffusé depuis le disque, effacé après {cached?.keep_days ?? 7} jour(s) sauf copie gardée. Hors rotation automatique. ⚠ Seulement des contenus que vous avez le droit de diffuser.</small>
+  {:else if cached}
+    <div class="row wrap small muted">
+      <span class="grow">Effacés {cached.keep_days} jour(s) après leur téléchargement.</span>
+      {#if cached.files.length}<button class="small" onclick={() => (saving = cached.files.map((f) => f.path))}><Icon name="save" size={13} /> Tout garder…</button>{/if}
+      {#if onRadioComputer()}<button class="small" onclick={() => openDir(cached.dir)}><Icon name="folder" size={13} /> Dossier</button>{/if}
+    </div>
+    <div class="results">
+      {#each cached.files as f (f.path)}
+        <div class="hit" role="listitem" onpointerdown={(e) => grab(e, { kind: 'file', file: f })} title="Glissez dans la file pour le placer où vous voulez">
+          <span class="thumb"><Icon name="music" /></span>
+          <div class="grow" style="min-width:0">
+            <div class="ellipsis" title={f.name}><b>{f.title || f.name}</b></div>
+            <div class="tiny muted ellipsis">{fmtDur(f.duration)} · {fmtBytes(f.size)} · <span style="color:var(--warn)">effacé le {fmtDate(f.expires)}</span></div>
           </div>
-        {:else}
-          <div class="empty small">Rien de téléchargé pour l'instant.</div>
-        {/each}
-      </div>
-    {/if}
+          <div class="row acts">
+            <button class="small icon" onclick={() => playFile(f, 'queue')} title="Ajouter à la file"><Icon name="plus" size={13} /></button>
+            <Dropdown width={260} align="right" btnClass="small icon" title="Garder : copie sur l'ordinateur, ou rangement dans la Bibliothèque">
+              {#snippet trigger()}<Icon name="save" size={13} />{/snippet}
+              {#snippet children(close)}
+                <button class="dd-item" onclick={() => { close(); saving = [f.path]; }}><Icon name="folder" size={13} /> Copier dans un dossier…</button>
+                {#if folders.length}<div class="dd-label">Ranger dans la Bibliothèque (entre dans la rotation)</div>{/if}
+                {#each folders as fo (fo.id)}
+                  <button class="dd-item" onclick={() => { close(); toLibrary(f, fo); }} title={fo.path}><span class="ellipsis">{basename(fo.path) || fo.path}</span> <span class="tiny muted">· {fo.category}</span></button>
+                {/each}
+              {/snippet}
+            </Dropdown>
+            <button class="small icon ghost danger" onclick={() => removeFile(f)} title="Effacer maintenant"><Icon name="trash" size={13} /></button>
+          </div>
+        </div>
+      {:else}
+        <div class="empty small">Rien de téléchargé pour l'instant.</div>
+      {/each}
+    </div>
   {/if}
-</Modal>
+</div>
 
 {#if saving}
   <FilePicker mode="dir" title="Garder une copie dans…" start={saveDir.get()} onclose={() => (saving = null)} onpick={saveTo} />
 {/if}
 
 <style>
-  .results { display: flex; flex-direction: column; gap: 4px; max-height: 55vh; overflow: auto; }
-  .hit { display: flex; align-items: center; gap: 10px; padding: 6px; border-radius: 8px; }
+  .online { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .results { display: flex; flex-direction: column; gap: 2px; max-height: 46vh; overflow: auto; }
+  .hit { display: flex; align-items: center; gap: 8px; padding: 5px; border-radius: 8px; cursor: grab; user-select: none; }
   .hit:hover { background: color-mix(in srgb, var(--bg-3) 50%, transparent); }
-  .hit img, .thumb { width: 64px; height: 36px; object-fit: cover; border-radius: 4px; flex: none; background: var(--bg-3); display: grid; place-items: center; color: var(--ink-2); }
-  .acts { gap: 4px; flex: none; }
+  .hit img, .thumb { width: 56px; height: 32px; object-fit: cover; border-radius: 4px; flex: none; background: var(--bg-3); display: grid; place-items: center; color: var(--ink-2); }
+  .acts { gap: 2px; flex: none; }
   .jobs { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
 </style>

@@ -7,6 +7,7 @@ export const ACTIONS = [
   { id: 'pause', label: 'Pause / reprise', def: 'P', group: 'Antenne' },
   { id: 'micHold', label: 'Micro tant que la touche est enfoncée', def: 'M', group: 'Micro', hold: true },
   { id: 'micToggle', label: 'Ouvrir / fermer le micro', def: 'Shift+M', group: 'Micro' },
+  { id: 'speakers', label: 'Couper / rétablir le son des haut-parleurs (pas la diffusion)', def: 'V', group: 'Antenne' },
   { id: 'hour', label: 'Annoncer l’heure maintenant', def: 'H', group: 'Antenne' },
   { id: 'stopCarts', label: 'Arrêter le fond d’antenne (le programme reprend) ou les jingles', def: 'Escape', group: 'Cartwall' },
   { id: 'antenna', label: 'Arrêter / lancer l’antenne', def: 'Ctrl+Shift+X', group: 'Antenne' },

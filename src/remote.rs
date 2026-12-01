@@ -260,12 +260,40 @@ pub fn refresh_now(app: &App, s: &Source) -> Result<usize, String> {
         tag_source(app, s, None);
     }
     archive(app, s);
+    if let Err(e) = &r {
+        warn_if_blocked(app, s, &format!("{e:#}"));
+    }
     let st = match &r {
         Ok(n) => RemoteStatus { at: crate::db::now_str(), ok: true, message: format!("{n} nouveau(x) fichier(s)"), files: count(app, s) },
         Err(e) => RemoteStatus { at: crate::db::now_str(), ok: false, message: format!("{e:#} — le cache local reste utilisé"), files: count(app, s) },
     };
     app.db.kv_set(&format!("remote:{}", s.id), &serde_json::to_string(&st).unwrap_or_default());
     r.map_err(|e| format!("{e:#}"))
+}
+
+/// YouTube refuse parfois temporairement les téléchargements (« Sign in to
+/// confirm you're not a bot ») : on prévient l'équipe, au plus une fois toutes
+/// les 6 heures, pour qu'elle sache pourquoi une émission risque de manquer.
+fn warn_if_blocked(app: &App, s: &Source, err: &str) {
+    if !(err.contains("Sign in") || err.contains("confirm you") || err.contains("bloque temporairement")) {
+        return;
+    }
+    let key = "alerte:youtube-bloque";
+    let now = Local::now().naive_local();
+    let recent = app
+        .db
+        .kv_get(key)
+        .and_then(|v| NaiveDateTime::parse_from_str(&v, "%Y-%m-%dT%H:%M:%S").ok())
+        .map(|t| now < t + chrono::Duration::hours(6))
+        .unwrap_or(false);
+    if recent {
+        return;
+    }
+    app.db.kv_set(key, &crate::db::now_str());
+    app.alert(
+        format!("⚠️ YouTube bloque temporairement les téléchargements de cet ordinateur (source « {} »). Ondaria réessaiera tout seul ; en attendant, les fichiers déjà reçus restent diffusés. Si cela dure, espacez les vérifications de vos sources.", s.name),
+        app.settings().alerts.on_missing_show,
+    );
 }
 
 fn count(app: &App, s: &Source) -> usize {

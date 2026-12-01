@@ -215,6 +215,10 @@
             <div class="col import">
               <div class="small">Fichier exporté le <b>{(imp.info.exported_at || '').replace('T', ' ').slice(0, 16)}</b> (Ondaria {imp.info.version}) :
                 {Object.entries(imp.info.counts).filter(([, n]) => n).map(([k, n]) => `${n} ${KIND_COUNT[k] || k}`).join(', ')}.</div>
+              {#if imp.info.library && (imp.info.library.detached || imp.info.library.reclassed)}
+                <div class="small" style="color:var(--warn)">Bibliothèque :
+                  {#if imp.info.library.detached}<b>{imp.info.library.detached}</b> titre(s) de dossiers absents du fichier ne passeront plus à l'antenne (ils sont gardés et reviennent si le dossier est réajouté){/if}{#if imp.info.library.detached && imp.info.library.reclassed} ; {/if}{#if imp.info.library.reclassed}<b>{imp.info.library.reclassed}</b> titre(s) changeront de catégorie pour suivre leur dossier{/if}.</div>
+              {/if}
               {#if imp.info.roots.length}
                 <div class="label">Dossiers introuvables sur cet ordinateur : où sont-ils maintenant ?</div>
                 {#each imp.info.roots as r}
