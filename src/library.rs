@@ -148,11 +148,15 @@ pub fn ensure_file_ex(db: &Db, path: &Path, folder: Option<&Folder>) -> Result<(
             }
             return Ok((id, false));
         }
-        // Fichier modifié : on relit les étiquettes et on relance l'analyse
+        // Fichier modifié : on relit les étiquettes et on relance l'analyse. Les
+        // anciens points de calage ne valent plus (ex. annonce refaite plus longue,
+        // avec bips et musique) : on joue le fichier entier en attendant l'analyse,
+        // sinon la lecture s'arrêterait à l'ancienne fin.
         let t = decoder::read_tags(path).unwrap_or_default();
         db.with(|c| {
             c.execute(
-                "UPDATE tracks SET title=?2,artist=?3,album=?4,genre=?5,year=?6,duration=?7,mtime=?8,size=?9,analyzed=0,missing=0 WHERE id=?1",
+                "UPDATE tracks SET title=?2,artist=?3,album=?4,genre=?5,year=?6,duration=?7,mtime=?8,size=?9,analyzed=0,missing=0,
+                 cue_in=0,cue_out=?7,mix_point=0 WHERE id=?1",
                 params![id, t.title, t.artist, t.album, t.genre, t.year, t.duration, mtime, size],
             )
         })?;

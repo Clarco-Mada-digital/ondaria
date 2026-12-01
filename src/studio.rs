@@ -566,6 +566,28 @@ mod tests {
         assert_eq!(expand_dates("{jour}, demain {demain}", d), "mardi, demain mercredi");
     }
     #[test]
+    fn fichier_refait_plus_long_joue_en_entier() {
+        // Une annonce de 2 s, analysée (fin calée à 1,8 s), puis refaite avec bips + musique
+        let dir = std::env::temp_dir().join(format!("ondaria-refait-{}", crate::rules::rand_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::Db::open(&dir.join("t.db")).unwrap();
+        let p = dir.join("14h00.wav");
+        let tone = |secs: f32| -> Vec<f32> { (0..(secs * RATE as f32) as usize).flat_map(|i| { let v = (i as f32 * 0.05).sin() * 0.4; [v, v] }).collect() };
+        write_wav(&p, &tone(2.0)).unwrap();
+        let id = crate::library::ensure_file(&db, &p, None).unwrap();
+        db.with(|c| c.execute("UPDATE tracks SET analyzed=1, cue_out=1.8, mix_point=1.5 WHERE id=?1", [id])).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100)); // date de modification différente
+        let voice = tone(2.0);
+        let m = MixOpts { bed: "synth:douce".into(), fx_start: "bip".into(), pre_s: 0.8, post_s: 1.2, ..Default::default() };
+        write_wav(&p, &produce(&voice, &m).unwrap()).unwrap();
+        crate::library::ensure_file(&db, &p, None).unwrap();
+        let t = crate::library::get_track(&db, id).unwrap();
+        assert!(t.duration > 5.0, "durée {}", t.duration);
+        assert!((t.cue_out - t.duration).abs() < 0.01 && t.mix_point == 0.0, "calage gardé : fin {} sur {}", t.cue_out, t.duration);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn mixage() {
         // 2 s de « voix » sur un fond généré, avec effets
         let voice: Vec<f32> = (0..RATE as usize * 2).flat_map(|i| { let v = (i as f32 * 0.05).sin() * 0.5; [v, v] }).collect();
