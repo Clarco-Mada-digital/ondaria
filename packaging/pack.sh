@@ -249,7 +249,8 @@ pack_msi() {
 
   ( cd "$ROOT" && "$candle" -nologo -dVersion="$VERSION" -dBinary="$(winpath "$BIN")" \
       -out "$(winpath "$OUT/ondaria.wixobj")" packaging/windows/ondaria.wxs )
-  ( cd "$ROOT" && "$light" -nologo -b "$(winpath "$ROOT")" \
+  # ICE57 : fausse alerte connue pour un raccourci dans une installation « pour toute la machine »
+  ( cd "$ROOT" && "$light" -nologo -sice:ICE57 -b "$(winpath "$ROOT")" \
       -out "$(winpath "$OUT/ondaria-v$VERSION-windows-$APPARCH.msi")" \
       "$(winpath "$OUT/ondaria.wixobj")" )
   rm -f "$OUT/ondaria.wixobj"
