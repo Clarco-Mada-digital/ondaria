@@ -51,6 +51,18 @@
     railMini = !railMini;
     try { localStorage.setItem('ondaria.rail', railMini ? 'mini' : 'full'); } catch {}
   }
+  // Volume des haut-parleurs : la valeur locale suit le curseur sans attendre le moteur
+  let monitorLocal = $state(null);
+  let monitorTimer;
+  const monitorVol = $derived(monitorLocal ?? live.status?.monitor?.volume ?? 1);
+  function setMonitor(body) {
+    if (body.volume !== undefined) monitorLocal = body.volume;
+    clearTimeout(monitorTimer);
+    monitorTimer = setTimeout(async () => {
+      await act(() => post('/monitor', body)).catch(() => {});
+      monitorLocal = null;
+    }, body.volume !== undefined ? 60 : 0);
+  }
   let micHeld = null;
   const desktop = typeof window !== 'undefined' && !!window.ondariaDesktop;
 
@@ -257,6 +269,15 @@
           {#if st && st.on_air === false}<span class="chip err"><Icon name="power" size={12} /> Antenne arrêtée</span>
           {:else if st?.snapshot?.paused}<span class="chip warn"><span class="dot pulse"></span> En pause</span>
           {:else if st && !st.automation}<span class="chip warn">Automate en pause</span>{/if}
+          {#if st?.monitor?.enabled}
+            <span class="chip monitor" class:warn={st.monitor.muted} title="Haut-parleurs de l'ordinateur de la radio. N'agit pas sur la diffusion Internet : les auditeurs entendent toujours l'antenne.">
+              <button class="ghost icon" onclick={() => setMonitor({ muted: !st.monitor.muted })} title={st.monitor.muted ? 'Rétablir le son des haut-parleurs' : 'Couper le son des haut-parleurs'}>
+                <Icon name={st.monitor.muted || monitorVol === 0 ? 'mute' : 'volume'} size={15} />
+              </button>
+              <input type="range" min="0" max="100" value={Math.round(monitorVol * 100)} oninput={(e) => setMonitor({ volume: e.currentTarget.value / 100, muted: false })} aria-label="Volume des haut-parleurs" />
+              <span class="num tiny">{st.monitor.muted ? 'muet' : Math.round(monitorVol * 100) + ' %'}</span>
+            </span>
+          {/if}
           <button class="chip" class:accent={listening} onclick={() => (listening = !listening)} title="Écouter l'antenne ici (avec quelques secondes de décalage)">
             🎧 {listening ? 'Écoute en cours' : 'Écouter'}{st?.listeners ? ` · ${st.listeners}` : ''}
           </button>
@@ -355,6 +376,10 @@
   kbd { font-family: var(--mono); font-size: .68rem; border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; margin-left: auto; }
   .me { padding: 0 10px; }
   main { display: flex; flex-direction: column; min-width: 0; height: 100%; min-height: 0; overflow: hidden; }
+  .monitor { gap: 4px; padding-left: 2px; }
+  .monitor button { padding: 2px 4px; min-height: 0; }
+  .monitor input[type='range'] { width: 80px; }
+  .monitor .num { min-width: 34px; text-align: right; }
   .topbar { display: flex; align-items: center; gap: 12px; padding: 8px 18px; border-bottom: 1px solid var(--line); min-height: 50px; }
   .nowrow { min-width: 0; }
   .saved-bar { display: flex; align-items: center; gap: 10px; padding: 6px 14px; background: color-mix(in srgb, var(--ok) 12%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--ok) 50%, transparent); min-width: 0; }

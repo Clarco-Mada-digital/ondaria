@@ -12,6 +12,7 @@ mod db;
 mod desktop;
 mod library;
 mod links;
+mod online;
 mod models;
 mod planner;
 mod power;
@@ -203,6 +204,15 @@ fn main() -> Result<()> {
     let db = db::Db::open(&dir.join("ondaria.db"))?;
     first_run(&db)?;
     let mut settings: Settings = db.doc_get_typed(K_SETTINGS, "main").unwrap_or_default();
+    // Une fois : l'ancien rythme par défaut des sources distantes (toutes les
+    // 60 min, souvent trop pour une émission hebdomadaire) devient « automatique ».
+    if db.kv_get("migration:sources-auto").is_none() {
+        if settings.remote_refresh_min == 60 {
+            settings.remote_refresh_min = 0;
+            db.doc_put_typed(K_SETTINGS, "main", &settings, "mise à jour")?;
+        }
+        db.kv_set("migration:sources-auto", "1");
+    }
     if let Some(p) = args.port {
         settings.server.port = p;
     }
@@ -287,7 +297,7 @@ async fn start_station(
     app.apply_settings(settings);
     app.apply_streams();
 
-    audio::output::start(engine.clone(), settings.output_device.clone(), app.local_output.clone());
+    audio::output::start(engine.clone(), settings.output_device.clone(), app.local_output.clone(), app.monitor.clone());
     audio::mic::start(engine.mic.clone(), engine.sample_rate);
     library::start_analyzer(db.clone(), app.analyzer_flag());
     app::spawn_logger(app.clone());

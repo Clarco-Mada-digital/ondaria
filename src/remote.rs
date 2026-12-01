@@ -59,14 +59,60 @@ pub fn has_today(app: &App, s: &Source) -> bool {
         .any(|p| crate::rules::detect_dates(&p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), &[]).contains(&today))
 }
 
+/// Rythme « automatique » : d'après l'écart habituel entre deux publications
+/// (dates dans les noms des fichiers du cache). Une émission quotidienne est
+/// vérifiée toutes les 3 h, une hebdomadaire toutes les 12 h ; sans historique,
+/// toutes les 3 h. Jamais plus d'une fois par heure.
+pub fn auto_every_min(app: &App, s: &Source) -> u32 {
+    let dir = source_dir(&app.data_dir, s);
+    let mut days: Vec<chrono::NaiveDate> = crate::rules::list_files(&dir, false)
+        .iter()
+        .filter_map(|p| crate::rules::detect_dates(&p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), &[]).into_iter().next())
+        .collect();
+    days.sort();
+    days.dedup();
+    if days.len() < 2 {
+        return 180;
+    }
+    let mut gaps: Vec<i64> = days.windows(2).map(|w| (w[1] - w[0]).num_days()).filter(|g| *g > 0).collect();
+    if gaps.is_empty() {
+        return 180;
+    }
+    gaps.sort();
+    let median = gaps[gaps.len() / 2];
+    ((median * 1440 / 8) as u32).clamp(60, 720)
+}
+
+/// Intervalle réel entre deux vérifications (minutes) et d'où il vient.
+pub fn every_min(app: &App, s: &Source) -> (u32, bool) {
+    if s.check_every_min > 0 {
+        return (s.check_every_min.max(5), false);
+    }
+    match app.settings().remote_refresh_min {
+        0 => (auto_every_min(app, s), true),
+        n => (n.max(5), false),
+    }
+}
+
+const WEEKDAYS: [&str; 7] = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
+
 /// Faut-il vérifier cette source maintenant ? Sinon : pourquoi, et quand.
 pub fn plan(app: &App, s: &Source, now: NaiveDateTime) -> (bool, String) {
+    use chrono::Datelike;
+    let (from, until) = (hm(&s.check_from), hm(&s.check_until));
+    let at = |d: &str| from.map(|f| format!("{d} à {}", f.format("%H:%M"))).unwrap_or_else(|| d.to_string());
+    // Jours choisis : on attend le prochain
+    let wd = now.weekday().number_from_monday() as u8;
+    if !s.check_days.is_empty() && !s.check_days.contains(&wd) {
+        let next = (1..=7u8).map(|k| (wd - 1 + k) % 7 + 1).find(|d| s.check_days.contains(d)).unwrap_or(wd);
+        let when = if next == wd % 7 + 1 { "demain".to_string() } else { WEEKDAYS[next as usize - 1].to_string() };
+        return (false, format!("pas de vérification aujourd'hui — prochaine {}", at(&when)));
+    }
     let st = status_of(app, s);
     let Some(st) = st else { return (true, "première vérification".into()) };
-    let (from, until) = (hm(&s.check_from), hm(&s.check_until));
     let t = now.time();
-    let every = if s.check_every_min > 0 { s.check_every_min } else { app.settings().remote_refresh_min.max(5) };
-    let tomorrow = from.map(|f| format!("demain à {}", f.format("%H:%M"))).unwrap_or_else(|| "demain".into());
+    let (every, auto) = every_min(app, s);
+    let tomorrow = at("demain");
     if s.one_per_day && has_today(app, s) {
         return (false, format!("publication du jour reçue ✓ — prochaine vérification {tomorrow}"));
     }
@@ -81,18 +127,40 @@ pub fn plan(app: &App, s: &Source, now: NaiveDateTime) -> (bool, String) {
         }
     }
     let last = NaiveDateTime::parse_from_str(&st.at, "%Y-%m-%dT%H:%M:%S").ok();
+    let rhythm = if auto { format!(" (automatique : toutes les {})", fmt_every(every)) } else { String::new() };
     match last {
         Some(l) if now < l + chrono::Duration::minutes(every as i64) => {
             let next = l + chrono::Duration::minutes(every as i64);
-            (false, format!("prochaine vérification à {}", next.format("%H:%M")))
+            let when = if next.date() == now.date() {
+                format!("à {}", next.format("%H:%M"))
+            } else if next.date() == now.date().succ_opt().unwrap_or(now.date()) {
+                format!("demain à {}", next.format("%H:%M"))
+            } else {
+                format!("le {}", next.format("%d/%m à %H:%M"))
+            };
+            (false, format!("prochaine vérification {when}{rhythm}"))
         }
         _ => (true, "à vérifier".into()),
+    }
+}
+
+/// « 90 » → « 1 h 30 », « 10080 » → « 7 jours »
+pub fn fmt_every(min: u32) -> String {
+    match min {
+        m if m < 60 => format!("{m} min"),
+        m if m < 1440 => match m % 60 {
+            0 => format!("{} h", m / 60),
+            r => format!("{} h {r:02}", m / 60),
+        },
+        m if m % 1440 == 0 => format!("{} jour{}", m / 1440, if m / 1440 > 1 { "s" } else { "" }),
+        m => format!("{} h", m / 60),
     }
 }
 
 /// Vérifie les sources distantes qui sont dues (chacune à son rythme).
 pub fn refresh_all(app: &App) {
     prune_orphans(app);
+    crate::online::prune(app);
     let now = Local::now().naive_local();
     let sources: Vec<Source> = app.db.doc_list_typed(K_SOURCES);
     for s in sources.iter().filter(|s| s.origin != SourceOrigin::Folder) {
@@ -135,12 +203,63 @@ pub fn tag_source(app: &App, s: &Source, old: Option<&str>) {
     }
 }
 
+/// Copie des fichiers dans un dossier de l'ordinateur. Rien n'est écrasé :
+/// un fichier déjà présent (même nom, même taille) est laissé tel quel, un
+/// homonyme différent devient « nom (2).mp3 ». Retourne le nombre de copies.
+pub fn copy_files(files: &[std::path::PathBuf], dest: &Path) -> Result<usize> {
+    std::fs::create_dir_all(dest).with_context(|| format!("création du dossier {}", dest.display()))?;
+    let mut n = 0;
+    for f in files.iter().filter(|f| f.is_file()) {
+        let Some(name) = f.file_name() else { continue };
+        let size = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
+        let mut target = dest.join(name);
+        let (stem, ext) = (
+            f.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default(),
+            f.extension().map(|x| format!(".{}", x.to_string_lossy())).unwrap_or_default(),
+        );
+        let mut k = 2;
+        let mut same = false;
+        while target.exists() {
+            if std::fs::metadata(&target).map(|m| m.len()).unwrap_or(u64::MAX) == size {
+                same = true;
+                break;
+            }
+            target = dest.join(format!("{stem} ({k}){ext}"));
+            k += 1;
+        }
+        if same {
+            continue;
+        }
+        let tmp = target.with_extension("part");
+        std::fs::copy(f, &tmp).with_context(|| format!("copie de {}", f.display()))?;
+        std::fs::rename(&tmp, &target)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Garde une copie de chaque fichier de la source dans son dossier d'archives
+/// (le cache, lui, est nettoyé automatiquement).
+pub fn archive(app: &App, s: &Source) {
+    let dest = s.archive_dir.trim();
+    if dest.is_empty() || s.origin == SourceOrigin::Folder {
+        return;
+    }
+    let files = crate::rules::list_files(&source_dir(&app.data_dir, s), false);
+    match copy_files(&files, Path::new(dest)) {
+        Ok(n) if n > 0 => tracing::info!("source « {} » : {n} fichier(s) copié(s) dans {dest}", s.name),
+        Err(e) => tracing::warn!("source « {} » : copie dans {dest} : {e:#}", s.name),
+        _ => {}
+    }
+}
+
 /// Vérifie une source tout de suite et enregistre le résultat.
 pub fn refresh_now(app: &App, s: &Source) -> Result<usize, String> {
     let r = refresh(app, s);
     if matches!(r, Ok(n) if n > 0) {
         tag_source(app, s, None);
     }
+    archive(app, s);
     let st = match &r {
         Ok(n) => RemoteStatus { at: crate::db::now_str(), ok: true, message: format!("{n} nouveau(x) fichier(s)"), files: count(app, s) },
         Err(e) => RemoteStatus { at: crate::db::now_str(), ok: false, message: format!("{e:#} — le cache local reste utilisé"), files: count(app, s) },
@@ -377,5 +496,16 @@ mod tests {
         assert_eq!(v[0].date.as_deref(), Some("2026-12-01"));
         assert_eq!(v[0].title, "Ep 1 & co");
         assert_eq!(file_name_from_url(&v[0].url), "a b.mp3");
+    }
+}
+
+#[cfg(test)]
+mod tests_every {
+    #[test]
+    fn rythme_lisible() {
+        assert_eq!(super::fmt_every(45), "45 min");
+        assert_eq!(super::fmt_every(180), "3 h");
+        assert_eq!(super::fmt_every(90), "1 h 30");
+        assert_eq!(super::fmt_every(10080), "7 jours");
     }
 }

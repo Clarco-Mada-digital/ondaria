@@ -157,6 +157,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/antenna", post(antenna))
         .route("/power/cancel", post(power_cancel))
         .route("/mic", post(mic))
+        .route("/monitor", post(monitor_set))
         .route("/devices/inputs", get(|| async { Json(json!(crate::audio::mic::list_inputs())) }))
         .route("/player/play", post(play))
         .route("/player/overlay", post(overlay))
@@ -186,6 +187,12 @@ pub fn router(app: Arc<App>) -> Router {
         // programmation
         .route("/sources/{id}/preview", get(source_preview))
         .route("/sources/{id}/refresh", post(source_refresh))
+        .route("/cache/save", post(cache_save))
+        .route("/online/search", get(online_search))
+        .route("/online/fetch", post(online_fetch))
+        .route("/online/jobs", get(|| async { Json(json!(crate::online::jobs())) }))
+        .route("/online/files", get(online_files))
+        .route("/online/delete", post(online_delete))
         .route("/sources/date-test", get(date_test))
         .route("/sources/test-links", post(test_links))
         .route("/forecast", get(forecast))
@@ -197,6 +204,7 @@ pub fn router(app: Arc<App>) -> Router {
         // accès
         .route("/tokens", get(tokens_list).post(tokens_create))
         .route("/tokens/{id}", delete(tokens_delete))
+        .route("/tokens/{id}/renew", post(tokens_renew))
         .route("/access", get(access))
         .route("/tunnel", get(tunnel_get))
         .route("/tunnel/start", post(tunnel_start))
@@ -276,6 +284,7 @@ fn status_value(app: &App) -> Value {
         // Extinction programmée (ms) : l'interface affiche le compte à rebours.
         "shutdown_at": app.shutdown_at.load(std::sync::atomic::Ordering::Relaxed),
         "listeners": app.listen.listeners(),
+        "monitor": { "volume": app.monitor.volume(), "muted": app.monitor.muted(), "enabled": s.local_output },
         "scanning": app.scanning.load(std::sync::atomic::Ordering::Relaxed),
         "started_at": app.started_at,
         "version": env!("CARGO_PKG_VERSION"),
@@ -532,6 +541,26 @@ async fn queue_move(State(app): S, me: Me, Json(r): Json<UidReq>) -> R {
     need(&me, Role::Host)?;
     app.engine.send(Cmd::Move { uid: r.uid, to: r.to });
     ok()
+}
+
+#[derive(Deserialize)]
+struct MonitorReq {
+    volume: Option<f32>,
+    muted: Option<bool>,
+}
+
+/// Volume des haut-parleurs de l'ordinateur de la radio (la diffusion n'est pas touchée).
+async fn monitor_set(State(app): S, me: Me, Json(r): Json<MonitorReq>) -> R {
+    need(&me, Role::Host)?;
+    if let Some(v) = r.volume.filter(|v| v.is_finite()) {
+        app.monitor.set_volume(v);
+        app.db.kv_set("monitor:volume", &format!("{:.3}", app.monitor.volume()));
+    }
+    if let Some(m) = r.muted {
+        app.monitor.set_muted(m);
+        app.db.kv_set("monitor:muted", if m { "1" } else { "0" });
+    }
+    Ok(Json(json!({ "volume": app.monitor.volume(), "muted": app.monitor.muted() })))
 }
 
 #[derive(Deserialize)]
@@ -1186,6 +1215,103 @@ async fn source_refresh(State(app): S, me: Me, AxPath(id): AxPath<String>) -> R 
     }
 }
 
+#[derive(Deserialize)]
+struct CacheSaveReq {
+    /// Fichiers du cache d'Ondaria (sources par lien, podcasts, recherche en ligne)
+    paths: Vec<String>,
+    /// Dossier de l'ordinateur de la radio où les garder
+    dest: String,
+}
+
+/// Garde une copie de fichiers téléchargés par Ondaria, qui seraient sinon
+/// effacés du cache au bout d'un moment.
+async fn cache_save(State(app): S, me: Me, Json(r): Json<CacheSaveReq>) -> R {
+    need(&me, Role::Programmer)?;
+    let dest = r.dest.trim().to_string();
+    if dest.is_empty() || !looks_like_path(&dest) {
+        return Err(ApiErr(StatusCode::BAD_REQUEST, "choisissez un dossier".into()));
+    }
+    let cache = app.data_dir.join("cache").canonicalize().unwrap_or_else(|_| app.data_dir.join("cache"));
+    let mut files = vec![];
+    for p in &r.paths {
+        let c = Path::new(p).canonicalize().map_err(|_| ApiErr(StatusCode::NOT_FOUND, format!("fichier introuvable : {p}")))?;
+        if !c.starts_with(&cache) {
+            return Err(ApiErr(StatusCode::FORBIDDEN, "seuls les fichiers téléchargés par Ondaria peuvent être copiés ainsi".into()));
+        }
+        files.push(c);
+    }
+    let d = dest.clone();
+    let n = blocking(move || crate::remote::copy_files(&files, Path::new(&d))).await?;
+    Ok(Json(json!({ "copied": n, "dest": dest })))
+}
+
+// ------------------------------------------------------------------ Recherche en ligne
+
+#[derive(Deserialize)]
+struct OnlineQuery {
+    q: String,
+    #[serde(default)]
+    site: String,
+}
+
+async fn online_search(State(app): S, me: Me, Query(q): Query<OnlineQuery>) -> R {
+    need(&me, Role::Host)?;
+    let dir = app.data_dir.clone();
+    let hits = blocking(move || crate::online::search(&dir, &q.q, &q.site, 15)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!(hits)))
+}
+
+#[derive(Deserialize)]
+struct OnlineFetchReq {
+    url: String,
+    #[serde(default)]
+    title: String,
+    /// « queue » (défaut), « next », « now », « none » (seulement télécharger)
+    #[serde(default)]
+    mode: String,
+}
+
+async fn online_fetch(State(app): S, me: Me, Json(r): Json<OnlineFetchReq>) -> R {
+    need(&me, Role::Host)?;
+    let mode = if r.mode.is_empty() { "queue".to_string() } else { r.mode };
+    let job = crate::online::start(app.clone(), r.url, r.title, mode, |a, path, mode| {
+        if mode == "none" {
+            return;
+        }
+        let Some(mut it) = planner::item_from_path(a, path, ItemKind::Music, "Recherche en ligne", &a.settings()) else { return };
+        it.origin = "Recherche en ligne".into();
+        match mode {
+            "now" => a.engine.send(Cmd::PlayNow { items: vec![it], fade: 2.0 }),
+            "next" => a.engine.send(Cmd::InsertNext(vec![it])),
+            _ => a.engine.send(Cmd::Enqueue(vec![it])),
+        }
+    })
+    .map_err(|e| ApiErr(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!(job)))
+}
+
+async fn online_files(State(app): S) -> R {
+    let a = app.clone();
+    let v = blocking(move || crate::online::files(&a)).await;
+    Ok(Json(json!({ "files": v, "dir": crate::online::dir(&app.data_dir), "keep_days": app.settings().online_keep_days })))
+}
+
+#[derive(Deserialize)]
+struct PathReq {
+    path: String,
+}
+
+async fn online_delete(State(app): S, me: Me, Json(r): Json<PathReq>) -> R {
+    need(&me, Role::Host)?;
+    let p = Path::new(&r.path);
+    let d = crate::online::dir(&app.data_dir);
+    if p.parent().and_then(|x| x.canonicalize().ok()) != d.canonicalize().ok() {
+        return Err(ApiErr(StatusCode::FORBIDDEN, "fichier hors du dossier de la recherche en ligne".into()));
+    }
+    crate::online::remove(&app, p)?;
+    ok()
+}
+
 async fn forecast(State(app): S, Query(q): Query<DateQuery>) -> R {
     let a = app.clone();
     let v = blocking(move || planner::forecast(&a, q.days.unwrap_or(7).min(31))).await;
@@ -1391,17 +1517,35 @@ pub fn qr_svg(text: &str) -> String {
         .unwrap_or_default()
 }
 
-async fn tokens_create(State(app): S, me: Me, Json(r): Json<TokenReq>) -> R {
-    need(&me, Role::Admin)?;
-    let (info, tok) = auth::create(&app.db, r.name.trim(), r.role)?;
-    let links: Vec<Value> = base_urls(&app)
+fn token_links(app: &App, tok: &str) -> Vec<Value> {
+    base_urls(app)
         .into_iter()
         .map(|b| {
             let l = format!("{b}/#/connexion?t={tok}");
             json!({ "url": l, "qr": qr_svg(&l) })
         })
-        .collect();
-    Ok(Json(json!({ "info": info, "token": tok, "links": links })))
+        .collect()
+}
+
+fn token_info(app: &App, id: &str) -> Result<auth::TokenInfo, ApiErr> {
+    auth::list(&app.db).into_iter().find(|t| t.id == id).ok_or_else(|| ApiErr(StatusCode::NOT_FOUND, "accès introuvable".into()))
+}
+
+async fn tokens_create(State(app): S, me: Me, Json(r): Json<TokenReq>) -> R {
+    need(&me, Role::Admin)?;
+    let (info, tok) = auth::create(&app.db, r.name.trim(), r.role)?;
+    Ok(Json(json!({ "info": info, "links": token_links(&app, &tok), "token": tok })))
+}
+
+/// Nouveau jeton pour le même accès : même nom, même rôle ; l'ancien lien cesse de fonctionner.
+async fn tokens_renew(State(app): S, me: Me, AxPath(id): AxPath<String>) -> R {
+    need(&me, Role::Admin)?;
+    if id == me.id {
+        return Err(ApiErr(StatusCode::BAD_REQUEST, "impossible de renouveler le jeton que vous utilisez".into()));
+    }
+    let tok = auth::renew(&app.db, &id)?;
+    let info = token_info(&app, &id)?;
+    Ok(Json(json!({ "info": info, "links": token_links(&app, &tok), "token": tok })))
 }
 
 async fn tokens_delete(State(app): S, me: Me, AxPath(id): AxPath<String>) -> R {
@@ -1569,6 +1713,7 @@ async fn config_import(State(app): S, me: Me, Json(req): Json<ImportReq>) -> R {
         let dir = a.data_dir.join("sauvegardes");
         std::fs::create_dir_all(&dir)?;
         a.db.backup_to(&dir.join(format!("avant-import-{}.db", chrono::Local::now().format("%Y-%m-%d_%Hh%M%S"))))?;
+        let old_folders: Vec<Folder> = a.db.doc_list_typed(K_FOLDERS);
         for (k, items) in &parsed {
             let keep: Vec<&String> = items.iter().map(|(id, _)| id).collect();
             for old in a.db.doc_list(k)? {
@@ -1596,6 +1741,16 @@ async fn config_import(State(app): S, me: Me, Json(req): Json<ImportReq>) -> R {
                 }
             }
         }
+        // La bibliothèque suit la configuration importée : les titres des
+        // dossiers conservés prennent leur nouvelle catégorie, ceux des dossiers
+        // disparus ne passent plus à l'antenne.
+        for old in &old_folders {
+            if let Some(new) = a.db.doc_get_typed::<Folder>(K_FOLDERS, &old.id) {
+                library::reassign_folder_category(&a.db, &old.id, &old.category, &new.category)?;
+            }
+        }
+        library::reconcile(&a.db)?;
+        crate::remote::tag_sources(&a);
         Ok(())
     })
     .await?;

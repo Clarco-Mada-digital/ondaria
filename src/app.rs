@@ -28,6 +28,8 @@ pub struct App {
     analyzer_wake: Arc<AtomicBool>,
     pub notices: tokio::sync::broadcast::Sender<Notice>,
     pub local_output: Arc<AtomicBool>,
+    /// Volume des haut-parleurs de cet ordinateur (pas de la diffusion).
+    pub monitor: Arc<crate::audio::output::Monitor>,
     pub scanning: AtomicBool,
     pub started_at: i64,
     /// Extinction programmée (horodatage en ms, 0 = aucune) et jeton
@@ -39,6 +41,11 @@ pub struct App {
 impl App {
     pub fn new(db: Db, data_dir: PathBuf, engine: EngineHandle, streams: Arc<StreamManager>, s: Settings) -> Arc<Self> {
         let (notices, _) = tokio::sync::broadcast::channel(64);
+        let monitor = {
+            let vol = db.kv_get("monitor:volume").and_then(|v| v.parse().ok()).unwrap_or(1.0);
+            let muted = db.kv_get("monitor:muted").as_deref() == Some("1");
+            Arc::new(crate::audio::output::Monitor::new(vol, muted))
+        };
         Arc::new(Self {
             listen: crate::stream::listen::LocalListen::new(engine.clone()),
             db,
@@ -46,6 +53,7 @@ impl App {
             engine,
             streams,
             local_output: Arc::new(AtomicBool::new(s.local_output)),
+            monitor,
             settings: RwLock::new(s),
             analyzer_wake: Arc::new(AtomicBool::new(false)),
             notices,

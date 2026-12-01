@@ -30,6 +30,8 @@
   const catOf = (name) => cats.find((c) => c.name === name);
   const count = (name) => stats?.categories.find((c) => c.name === name)?.count || 0;
   const folderCount = (id) => stats?.folders?.find((f) => f.id === id)?.count || 0;
+  // Catégories portées par des titres mais absentes de la liste (ancienne configuration…)
+  const unknownCats = $derived((stats?.categories || []).filter((c) => c.name && !cats.some((k) => k.name.toLowerCase() === c.name.toLowerCase())));
   const activeFilters = $derived((status ? 1 : 0) + (folder ? 1 : 0) + (sort !== 'title' ? 1 : 0));
 
   async function loadMeta() {
@@ -226,6 +228,13 @@
         <span class="dot" style="background:{c.color}"></span>{c.name} <span class="n">{count(c.name)}</span>
       </button>
     {/each}
+    {#each unknownCats as c (c.name)}
+      <button class="cat unknown" class:on={cat === c.name} onclick={() => setFilter(() => (cat = c.name))}
+        ondblclick={() => (catEdit = { name: c.name, color: PALETTE[cats.length % PALETTE.length], kind: 'music' })}
+        title="Catégorie inconnue (titres d'une ancienne configuration) : ces titres peuvent passer à l'antenne. Double-clic pour la créer, ou sélectionnez les titres pour les ranger ailleurs.">
+        <Icon name="warn" size={12} />{c.name} <span class="n">{c.count}</span>
+      </button>
+    {/each}
     <button class="cat ghost" onclick={() => (catEdit = { name: '', color: PALETTE[cats.length % PALETTE.length], kind: 'music' })} title="Nouvelle catégorie"><Icon name="plus" size={13} /></button>
     {#if cat && catOf(cat)}<button class="cat ghost" onclick={() => (catEdit = { ...catOf(cat) })} title="Modifier cette catégorie"><Icon name="edit" size={13} /></button>{/if}
   </div>
@@ -363,6 +372,7 @@
 
 <style>
   .stats { gap: 6px; }
+  .cat.unknown { border-style: dashed; color: var(--warn); }
   .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
   .search { flex: 1 1 260px; min-width: 0; display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: calc(var(--radius) * .7); padding-left: 10px; background: var(--bg); }
   .search input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; }

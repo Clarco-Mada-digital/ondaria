@@ -83,3 +83,13 @@ const AUTO_CAT = { music: 'Musique', jingle: 'Jingles', spot: 'Pubs', show: 'Ém
 export function autoCategory(cats, kind) {
   return (cats || []).find((c) => c.kind === kind)?.name || AUTO_CAT[kind] || 'Divers';
 }
+
+/** L'interface tourne-t-elle sur l'ordinateur de la radio ? (« ouvrir le dossier » n'a de sens que là) */
+export const onRadioComputer = () =>
+  typeof window !== 'undefined' && (!!window.ondariaDesktop || ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname));
+
+/** Dernier dossier choisi pour garder des copies de fichiers téléchargés */
+export const saveDir = {
+  get: () => { try { return localStorage.getItem('ondaria.saveDir') || ''; } catch { return ''; } },
+  set: (d) => { try { localStorage.setItem('ondaria.saveDir', d); } catch {} },
+};

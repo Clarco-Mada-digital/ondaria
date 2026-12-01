@@ -110,7 +110,7 @@ fn is_youtube(url: &str) -> bool {
 }
 
 /// yt-dlp prêt à l'emploi (notre copie, et Deno pour YouTube).
-fn ytdlp(data_dir: &Path, url: &str) -> Result<std::process::Command> {
+pub(crate) fn ytdlp(data_dir: &Path, url: &str) -> Result<std::process::Command> {
     let (bin, ours) = crate::tools::ytdlp(data_dir, false)?;
     let mut cmd = std::process::Command::new(bin);
     cmd.arg("--no-warnings");
@@ -122,7 +122,7 @@ fn ytdlp(data_dir: &Path, url: &str) -> Result<std::process::Command> {
     Ok(cmd)
 }
 
-fn ytdlp_error(stderr: &[u8]) -> String {
+pub(crate) fn ytdlp_error(stderr: &[u8]) -> String {
     let err = String::from_utf8_lossy(stderr);
     let line = err.lines().rev().find(|l| l.contains("ERROR")).unwrap_or("échec de la lecture de la page").trim();
     let line = line.trim_start_matches("ERROR: ");

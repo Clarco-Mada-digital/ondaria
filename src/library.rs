@@ -119,7 +119,9 @@ fn adopt_existing(db: &Db, id: i64, current_folder: Option<&str>, current_cat: &
         .and_then(|fid| db.doc_get_typed::<Folder>(K_FOLDERS, fid))
         .map(|x| x.category)
         .unwrap_or_default();
-    let inherited = current_cat.is_empty() || current_cat == old_cat;
+    // Une catégorie qui n'existe plus (ex. après un import de configuration)
+    // n'est pas un choix à respecter : le titre reprend celle de son dossier.
+    let inherited = current_cat.is_empty() || current_cat == old_cat || !category_exists(db, current_cat);
     let new_cat = if inherited { f.category.as_str() } else { current_cat };
     if current_folder == Some(f.id.as_str()) && new_cat == current_cat {
         return Ok(());
@@ -188,6 +190,57 @@ pub fn reassign_folder_category(db: &Db, folder_id: &str, old_cat: &str, new_cat
     })
 }
 
+/// Les catégories déclarées (noms en minuscules).
+pub fn defined_categories(db: &Db) -> HashSet<String> {
+    db.doc_list_typed::<crate::models::Category>(crate::models::K_CATEGORIES).into_iter().map(|c| c.name.to_lowercase()).collect()
+}
+
+/// Sans aucune catégorie déclarée, toutes sont considérées comme valables.
+fn category_exists(db: &Db, name: &str) -> bool {
+    let d = defined_categories(db);
+    d.is_empty() || d.contains(&name.to_lowercase())
+}
+
+/// Remet la bibliothèque d'accord avec la configuration (après un import, une
+/// restauration, une suppression faite par une ancienne version…) :
+/// - les titres d'un dossier qui n'existe plus sont détachés (comme lors d'une
+///   suppression de dossier) : ils ne passent plus à l'antenne ;
+/// - les titres d'un dossier existant rangés dans une catégorie qui n'existe
+///   plus reprennent la catégorie de leur dossier.
+///
+/// Retourne (titres détachés, titres reclassés).
+pub fn reconcile(db: &Db) -> Result<(usize, usize)> {
+    let folders: Vec<Folder> = db.doc_list_typed(K_FOLDERS);
+    let ids: HashSet<&str> = folders.iter().map(|f| f.id.as_str()).collect();
+    let orphans: Vec<String> = db.with(|c| {
+        let mut st = c.prepare("SELECT DISTINCT folder_id FROM tracks WHERE folder_id IS NOT NULL")?;
+        let v = st.query_map([], |r| r.get::<_, String>(0))?.filter_map(|x| x.ok()).collect();
+        Ok(v)
+    })?;
+    let mut detached = 0;
+    for fid in orphans.iter().filter(|f| !ids.contains(f.as_str())) {
+        detached += detach_folder(db, fid)?;
+    }
+    let defined = defined_categories(db);
+    let mut moved = 0;
+    if !defined.is_empty() {
+        for f in &folders {
+            let cats: Vec<String> = db.with(|c| {
+                let mut st = c.prepare("SELECT DISTINCT category FROM tracks WHERE folder_id=?1 AND category<>''")?;
+                let v = st.query_map([&f.id], |r| r.get::<_, String>(0))?.filter_map(|x| x.ok()).collect();
+                Ok(v)
+            })?;
+            for cat in cats.iter().filter(|c| !defined.contains(&c.to_lowercase()) && **c != f.category) {
+                moved += db.with(|c| c.execute("UPDATE tracks SET category=?3 WHERE folder_id=?1 AND category=?2", params![f.id, cat, f.category]))?;
+            }
+        }
+    }
+    if detached + moved > 0 {
+        tracing::info!("bibliothèque remise en ordre : {detached} titre(s) d'anciens dossiers détaché(s), {moved} reclassé(s)");
+    }
+    Ok((detached, moved))
+}
+
 /// Un dossier retiré : ses titres sont détachés et marqués manquants, mais
 /// conservés (réglages, historique) pour le jour où le dossier revient.
 pub fn detach_folder(db: &Db, folder_id: &str) -> Result<usize> {
@@ -204,6 +257,9 @@ pub struct ScanReport {
 /// Indexe tous les dossiers déclarés. Les fichiers disparus sont marqués
 /// « manquants » (jamais supprimés : leurs réglages sont conservés).
 pub fn scan_all(db: &Db) -> Result<ScanReport> {
+    if let Err(e) = reconcile(db) {
+        tracing::warn!("remise en ordre de la bibliothèque : {e}");
+    }
     let folders: Vec<Folder> = db.doc_list_typed(K_FOLDERS);
     let mut rep = ScanReport::default();
     for f in folders.iter().filter(|f| f.enabled) {
@@ -343,15 +399,58 @@ pub fn tag_dir(db: &Db, dir: &Path, recursive: bool, cat: &str, old: Option<&str
     }
     let mut files = vec![];
     walk(dir, recursive, &mut files);
+    let defined = defined_categories(db);
     let mut n = 0;
     for p in &files {
         let id = ensure_file(db, p, None)?;
-        n += db.with(|c| {
-            c.execute(
-                "UPDATE tracks SET category=?2 WHERE id=?1 AND (category='' OR category=?3) AND category<>?2",
-                params![id, cat, old.unwrap_or("")],
-            )
-        })?;
+        // une catégorie qui n'existe plus est remplacée elle aussi
+        let current: String = db.with(|c| c.query_row("SELECT category FROM tracks WHERE id=?1", [id], |r| r.get(0)))?;
+        let replace = current != cat && (current.is_empty() || Some(current.as_str()) == old || (!defined.is_empty() && !defined.contains(&current.to_lowercase())));
+        if replace {
+            n += db.with(|c| c.execute("UPDATE tracks SET category=?2 WHERE id=?1", params![id, cat]))?;
+        }
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{Category, ItemKind, K_CATEGORIES};
+
+    fn track(db: &Db, path: &str, folder: Option<&str>, cat: &str) {
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO tracks(path,folder_id,title,category,added_at) VALUES(?1,?2,'t',?3,'2026-01-01T00:00:00')",
+                params![path, folder, cat],
+            )
+        })
+        .unwrap();
+    }
+    fn get(db: &Db, path: &str) -> (Option<String>, String, i64) {
+        db.with(|c| c.query_row("SELECT folder_id,category,missing FROM tracks WHERE path=?1", [path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))).unwrap()
+    }
+
+    /// Après un import : les titres d'anciens dossiers ne passent plus à
+    /// l'antenne, ceux des dossiers gardés suivent les catégories importées.
+    #[test]
+    fn remise_en_ordre_apres_import() {
+        let dir = std::env::temp_dir().join(format!("ondaria-reconcile-{}", crate::rules::rand_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("t.db")).unwrap();
+        db.doc_put_typed(K_CATEGORIES, "c1", &Category { id: "c1".into(), name: "Music".into(), color: "#fff".into(), kind: ItemKind::Music }, "t").unwrap();
+        db.doc_put_typed(K_CATEGORIES, "c2", &Category { id: "c2".into(), name: "Jingles".into(), color: "#fff".into(), kind: ItemKind::Jingle }, "t").unwrap();
+        db.doc_put_typed(K_FOLDERS, "f1", &Folder { id: "f1".into(), path: "/m".into(), category: "Music".into(), ..Default::default() }, "t").unwrap();
+        track(&db, "/m/a.mp3", Some("f1"), "Musique"); // ancienne catégorie disparue
+        track(&db, "/m/b.mp3", Some("f1"), "Jingles"); // choix manuel valable : gardé
+        track(&db, "/old/c.mp3", Some("f-ancien"), "Musique"); // dossier disparu
+        track(&db, "/src/d.mp3", None, "Émissions"); // fichier d'une source : pas touché
+        let (detached, moved) = reconcile(&db).unwrap();
+        assert_eq!((detached, moved), (1, 1));
+        assert_eq!(get(&db, "/m/a.mp3"), (Some("f1".into()), "Music".into(), 0));
+        assert_eq!(get(&db, "/m/b.mp3"), (Some("f1".into()), "Jingles".into(), 0));
+        assert_eq!(get(&db, "/old/c.mp3"), (None, "Musique".into(), 1));
+        assert_eq!(get(&db, "/src/d.mp3"), (None, "Émissions".into(), 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1,5 +1,6 @@
 //! Accès à distance par jeton. Les jetons sont stockés hachés (SHA-256) :
 //! même une copie de la base ne permet pas de prendre la main sur la radio.
+//! Un lien perdu ne se réaffiche donc pas : il se renouvelle (même nom, même rôle).
 
 use crate::db::{new_id, now_str, Db};
 use rusqlite::{params, OptionalExtension};
@@ -114,6 +115,15 @@ pub fn list(db: &Db) -> Vec<TokenInfo> {
         Ok(v)
     })
     .unwrap_or_default()
+}
+
+/// Nouveau jeton pour le même accès (même nom, même rôle). L'ancien cesse
+/// aussitôt de fonctionner.
+pub fn renew(db: &Db, id: &str) -> anyhow::Result<String> {
+    let tok = generate();
+    let n = db.with(|c| c.execute("UPDATE tokens SET hash=?2 WHERE id=?1 AND revoked=0", params![id, hash(&tok)]))?;
+    anyhow::ensure!(n == 1, "accès introuvable");
+    Ok(tok)
 }
 
 pub fn revoke(db: &Db, id: &str) -> anyhow::Result<()> {

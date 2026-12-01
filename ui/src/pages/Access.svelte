@@ -62,6 +62,12 @@
     name = '';
     load();
   }
+  // Nouveau jeton, même nom et même rôle (l'ancien lien cesse de fonctionner)
+  async function renew(t) {
+    if (!confirm(`Renouveler l'accès « ${t.name} » ?\n\nUn nouveau lien est créé avec les mêmes droits. L'ancien lien cesse de fonctionner : l'appareil devra se reconnecter avec le nouveau.`)) return;
+    created = { ...(await act(() => post(`/tokens/${t.id}/renew`), 'Nouveau lien créé')), renewed: true };
+    load();
+  }
   async function revoke(t) {
     if (!confirm(`Révoquer l'accès « ${t.name} » ? L'appareil sera déconnecté immédiatement.`)) return;
     await act(() => del(`/tokens/${t.id}`), 'Accès révoqué');
@@ -109,6 +115,9 @@ setInterval(async () => {
           <div class="row tok">
             <div class="grow"><b>{t.name}</b> <span class="chip">{ROLES.find((r) => r.id === t.role)?.label}</span>
               <div class="tiny muted">créé le {t.created_at.slice(0, 10)} · {t.last_used ? 'vu le ' + t.last_used.replace('T', ' à ').slice(0, 19) : 'jamais utilisé'}</div></div>
+            {#if t.id !== session.me?.id}
+              <button class="ghost" onclick={() => renew(t)} title="Lien perdu ? Crée un nouveau lien avec le même nom et les mêmes droits (l'ancien cesse de fonctionner)."><Icon name="refresh" size={14} /> Renouveler</button>
+            {/if}
             {#if t.id !== session.me?.id}<button class="ghost danger" onclick={() => revoke(t)}>Révoquer</button>{:else}<span class="chip accent">vous</span>{/if}
           </div>
         {/each}
@@ -202,8 +211,11 @@ setInterval(async () => {
 </div>
 
 {#if created}
-  <Modal title={`Accès créé : ${created.info.name}`} onclose={() => (created = null)} width={720}>
-    <p class="small" style="margin:0">Scannez le QR code avec le téléphone, ou envoyez le lien. <b>Il ne sera plus affiché ensuite</b> (il est conservé chiffré).</p>
+  <Modal title={`${created.renewed ? 'Accès renouvelé' : 'Accès créé'} : ${created.info.name}`} onclose={() => (created = null)} width={720}>
+    <p class="small" style="margin:0">Scannez le QR code avec le téléphone, ou envoyez le lien.
+      <b>Il ne sera plus affiché ensuite</b> (seule son empreinte est conservée) : s'il est perdu, utilisez « Renouveler ».
+      {#if created.renewed}<b>L'ancien lien ne fonctionne plus.</b>{/if}
+      Gardez-le pour vous : il donne accès à la radio avec les droits « {ROLES.find((r) => r.id === created.info.role)?.label} ».</p>
     <div class="qrs">
       {#each created.links as l}
         <div class="qr-card">

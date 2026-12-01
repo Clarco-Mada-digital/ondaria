@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { docs, get, post, api, act, toast, duplicateDoc } from '../../lib/api.svelte.js';
-  import { PALETTE, KIND_LABEL, DAYS, basename, clone, autoCategory } from '../../lib/util.js';
+  import { PALETTE, KIND_LABEL, DAYS, basename, clone, autoCategory, onRadioComputer, saveDir } from '../../lib/util.js';
   import Icon from '../../components/Icon.svelte';
   import FilePicker from '../../components/FilePicker.svelte';
 
@@ -70,6 +70,33 @@
   const group = (files) => files.reduce((acc, f) => { const l = acc[acc.length - 1]; if (l && l.f === f) l.n++; else acc.push({ f, n: 1 }); return acc; }, []);
   const fmtDate = (d) => d.split('-').reverse().join('/');
 
+  // Rythme de vérification : un nombre et une unité (stocké en minutes)
+  const UNITS = [['min', 1, 'minutes'], ['h', 60, 'heures'], ['j', 1440, 'jours'], ['sem', 10080, 'semaines'], ['mois', 43200, 'mois (30 j)']];
+  const unitOf = (m) => [...UNITS].reverse().find(([, k]) => m >= k && m % k === 0) || UNITS[0];
+  let everyN = $state(3);
+  let everyUnit = $state(60);
+  function syncEvery() {
+    const m = sel?.check_every_min || 0;
+    if (m > 0) { const u = unitOf(m); everyUnit = u[1]; everyN = m / u[1]; }
+  }
+  function setEvery(custom) {
+    sel.check_every_min = custom ? Math.max(5, Math.round((everyN || 1) * everyUnit)) : 0;
+    dirty = true;
+  }
+  function toggleDay(d) {
+    const cur = sel.check_days || [];
+    sel.check_days = cur.includes(d) ? cur.filter((x) => x !== d) : [...cur, d].sort();
+    dirty = true;
+  }
+  let savingCopy = $state(false);
+  async function copyAll(dest) {
+    savingCopy = false;
+    saveDir.set(dest);
+    const r = await act(() => post('/cache/save', { paths: preview.files.map((f) => `${preview.dir}/${f}`), dest }));
+    toast(r.copied ? `${r.copied} fichier(s) copié(s) dans ${r.dest}` : `Tout est déjà dans ${r.dest}`, 'ok', 6000);
+  }
+  const openDir = (path) => act(() => post('/desktop/montrer', { path }));
+
   const ORIGINS = [
     { id: 'folder', icon: 'folder', label: 'Dossier local' },
     { id: 'urls', icon: 'link', label: 'Liens (YouTube, Facebook…)' },
@@ -88,15 +115,16 @@
     preview = await get(`/sources/${sel.id}/preview`).catch(() => null);
   }
   function select(s) {
-    sel = { link_include: '', link_exclude: '', link_search_in: 'title', link_max_age_days: 0, link_scan: 15, check_every_min: 0, check_from: '', check_until: '', one_per_day: false, category: '', ...clone(s) };
+    sel = { link_include: '', link_exclude: '', link_search_in: 'title', link_max_age_days: 0, link_scan: 15, check_every_min: 0, check_days: [], archive_dir: '', check_from: '', check_until: '', one_per_day: false, category: '', ...clone(s) };
     linkTest = null;
     sel.date_patterns = [...new Set((sel.date_patterns || []).map(canon))];
     urlsText = (sel.urls || []).join('\n');
+    syncEvery();
     dirty = false;
     loadPreview();
   }
   function create() {
-    sel = { name: 'Nouvelle source', color: PALETTE[sources.length % PALETTE.length], origin: 'folder', folder: '', urls: [], rss_url: '', rss_keep: 5, recursive: false, mode: 'date', date_patterns: [], date_offset: 0, missing: 'skip', fallback_path: '', sequence_loop: true, kind: 'show', count: 1, advance: 'each_play', advance_every: 3, repeat_each: 1, random_no_repeat: true, fixed_file: '', link_include: '', link_exclude: '', link_search_in: 'title', link_max_age_days: 0, link_scan: 15, check_every_min: 0, check_from: '', check_until: '', one_per_day: false };
+    sel = { name: 'Nouvelle source', color: PALETTE[sources.length % PALETTE.length], origin: 'folder', folder: '', urls: [], rss_url: '', rss_keep: 5, recursive: false, mode: 'date', date_patterns: [], date_offset: 0, missing: 'skip', fallback_path: '', sequence_loop: true, kind: 'show', count: 1, advance: 'each_play', advance_every: 3, repeat_each: 1, random_no_repeat: true, fixed_file: '', link_include: '', link_exclude: '', link_search_in: 'title', link_max_age_days: 0, link_scan: 15, check_every_min: 0, check_days: [], archive_dir: '', check_from: '', check_until: '', one_per_day: false };
     urlsText = '';
     preview = null;
     dirty = true;
@@ -268,8 +296,20 @@
         {#if sel.origin !== 'folder'}
           <div class="label">Quand vérifier ?</div>
           <div class="grid2">
-            <label class="field"><span>Toutes les {sel.check_every_min || 'N'} minutes <small>(0 = réglage général)</small></span>
-              <input type="number" min="0" max="1440" step="5" bind:value={sel.check_every_min} oninput={() => (dirty = true)} /></label>
+            <div class="field"><span>Rythme</span>
+              <div class="seg">
+                <button class:on={!sel.check_every_min} onclick={() => setEvery(false)} title="Selon le réglage général (automatique par défaut : d'après le rythme de publication)">Automatique</button>
+                <button class:on={sel.check_every_min > 0} onclick={() => setEvery(true)}>Toutes les…</button>
+              </div>
+              {#if sel.check_every_min > 0}
+                <div class="row">
+                  <input type="number" min="1" max="999" style="width:80px" bind:value={everyN} oninput={() => setEvery(true)} />
+                  <select bind:value={everyUnit} onchange={() => setEvery(true)}>{#each UNITS as [, k, l]}<option value={k}>{l}</option>{/each}</select>
+                </div>
+              {:else}
+                <small>Réglage général (Réglages › Bibliothèque). Une émission hebdomadaire n'est alors vérifiée que toutes les 12 h.</small>
+              {/if}
+            </div>
             <div class="field"><span>Seulement entre <small>(vide = toute la journée)</small></span>
               <div class="row">
                 <input type="time" bind:value={sel.check_from} oninput={() => (dirty = true)} />
@@ -278,10 +318,22 @@
                 {#if sel.check_from || sel.check_until}<button class="ghost small" onclick={() => { sel.check_from = ''; sel.check_until = ''; dirty = true; }}>✕</button>{/if}
               </div></div>
           </div>
+          <div class="field"><span>Jours de vérification <small>(aucun coché = tous les jours)</small></span>
+            <div class="row wrap" style="gap:6px">
+              {#each DAYS as d, i}<button class="chip" class:on={(sel.check_days || []).includes(i + 1)} onclick={() => toggleDay(i + 1)}>{d}</button>{/each}
+            </div>
+            <small>Ex. émission publiée le mardi soir : cochez « Mar », vérifiez entre 18:00 et 23:00 toutes les heures, avec « une seule publication par jour ». Aucune requête les autres jours.</small></div>
           <label class="check small"><input type="checkbox" bind:checked={sel.one_per_day} onchange={() => (dirty = true)} />
             Une seule publication par jour : dès que celle d'aujourd'hui est arrivée, ne plus vérifier avant demain
             {#if sel.check_until}<span class="muted">— et prévenir si rien n'est arrivé à {sel.check_until}</span>{/if}</label>
           {#if sel.remote_next}<div class="small muted"><Icon name="clock" size={13} /> {sel.remote_next}</div>{/if}
+          <div class="field"><span>Garder une copie de chaque fichier dans <small>(vide = non)</small></span>
+            <div class="row">
+              <input class="grow mono small" bind:value={sel.archive_dir} placeholder="ex. ~/Musique/Archives {sel.name}" oninput={() => (dirty = true)} />
+              <button onclick={() => (picking = 'archive')}><Icon name="folder" size={14} /> Parcourir</button>
+              {#if sel.archive_dir}<button class="ghost" onclick={() => { sel.archive_dir = ''; dirty = true; }}>✕</button>{/if}
+            </div>
+            <small>Le cache d'Ondaria est nettoyé automatiquement (au-delà de {sel.rss_keep} fichier(s)). Les copies faites ici sur votre ordinateur ne sont jamais effacées.</small></div>
         {/if}
         {#if sel.origin !== 'folder' && sel.id}
           {#if sel.remote_status}
@@ -408,6 +460,10 @@
               <div class="tiny muted">Même depuis votre téléphone, à distance. Les fichiers vont dans : <span class="mono">{preview.dir}</span></div></div>
             <label class="btn right">Parcourir<input type="file" multiple accept="audio/*" hidden onchange={(e) => upload(e.currentTarget.files)} /></label>
           </div>
+          <div class="row wrap">
+            {#if onRadioComputer()}<button class="small" onclick={() => openDir(preview.dir)}><Icon name="folder" size={13} /> Ouvrir le dossier</button>{/if}
+            {#if sel.origin !== 'folder' && preview.files.length}<button class="small" onclick={() => (savingCopy = true)} title="Copier les fichiers téléchargés sur l'ordinateur : ils ne seront pas effacés"><Icon name="save" size={13} /> Garder une copie…</button>{/if}
+          </div>
           <details><summary class="small muted">{preview.files.length} fichier(s) dans le dossier</summary>
             <div class="mono tiny files">{#each preview.files as f, i}<div class="row" style="gap:8px">{#if sel.mode === 'date'}<span style="min-width:78px;color:{preview.dates[i] ? 'var(--ok)' : 'var(--warn)'}">{preview.dates[i] ? fmtDate(preview.dates[i]) : 'sans date'}</span>{/if}<span>{f}</span></div>{/each}</div>
           </details>
@@ -420,6 +476,8 @@
 </div>
 
 {#if picking === 'dir'}<FilePicker mode="dir" start={sel.folder} onclose={() => (picking = null)} onpick={(p) => { sel.folder = p; picking = null; dirty = true; }} />{/if}
+{#if picking === 'archive'}<FilePicker mode="dir" start={sel.archive_dir || saveDir.get()} onclose={() => (picking = null)} onpick={(p) => { sel.archive_dir = p; saveDir.set(p); picking = null; dirty = true; }} />{/if}
+{#if savingCopy}<FilePicker mode="dir" title="Garder une copie dans…" start={sel.archive_dir || saveDir.get()} onclose={() => (savingCopy = false)} onpick={copyAll} />{/if}
 {#if picking === 'fixed'}<FilePicker onclose={() => (picking = null)} onpick={(p) => { sel.fixed_file = p; picking = null; dirty = true; }} />{/if}
 {#if picking === 'fallback'}<FilePicker onclose={() => (picking = null)} onpick={(p) => { sel.fallback_path = p; picking = null; dirty = true; }} />{/if}
 

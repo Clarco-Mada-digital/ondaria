@@ -3,6 +3,41 @@
 //! interrompre le moteur ni les flux Internet.
 
 use super::engine::EngineHandle;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+/// Volume d'écoute sur la carte son de cet ordinateur (haut-parleurs, casque).
+/// N'agit PAS sur la diffusion Internet ni sur l'écoute intégrée.
+pub struct Monitor {
+    volume: AtomicU32,
+    muted: AtomicBool,
+}
+
+impl Monitor {
+    pub fn new(volume: f32, muted: bool) -> Self {
+        Self { volume: AtomicU32::new(volume.clamp(0.0, 1.0).to_bits()), muted: AtomicBool::new(muted) }
+    }
+    pub fn volume(&self) -> f32 {
+        f32::from_bits(self.volume.load(Ordering::Relaxed))
+    }
+    pub fn muted(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
+    }
+    pub fn set_volume(&self, v: f32) {
+        self.volume.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+    pub fn set_muted(&self, m: bool) {
+        self.muted.store(m, Ordering::Relaxed);
+    }
+    /// Gain linéaire à appliquer (courbe douce : la moitié du curseur ≈ -12 dB).
+    pub fn gain(&self) -> f32 {
+        if self.muted() {
+            0.0
+        } else {
+            let v = self.volume();
+            v * v
+        }
+    }
+}
 
 #[cfg(feature = "sortie-locale")]
 pub fn list_devices() -> Vec<String> {
@@ -17,17 +52,17 @@ pub fn list_devices() -> Vec<String> {
 }
 
 #[cfg(not(feature = "sortie-locale"))]
-pub fn start(_engine: EngineHandle, _device: Option<String>, _enabled: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+pub fn start(_engine: EngineHandle, _device: Option<String>, _enabled: std::sync::Arc<std::sync::atomic::AtomicBool>, _monitor: std::sync::Arc<Monitor>) {
     tracing::info!("sortie carte son non incluse dans cette compilation (fonction « sortie-locale »)");
 }
 
 #[cfg(feature = "sortie-locale")]
-pub fn start(engine: EngineHandle, device: Option<String>, enabled: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+pub fn start(engine: EngineHandle, device: Option<String>, enabled: std::sync::Arc<std::sync::atomic::AtomicBool>, monitor: std::sync::Arc<Monitor>) {
     std::thread::Builder::new()
         .name("ondaria-sortie".into())
         .spawn(move || loop {
             if enabled.load(std::sync::atomic::Ordering::Relaxed) {
-                if let Err(e) = run(&engine, device.as_deref(), &enabled) {
+                if let Err(e) = run(&engine, device.as_deref(), &enabled, &monitor) {
                     tracing::warn!("sortie carte son : {e} — nouvel essai dans 5 s");
                 }
             }
@@ -41,11 +76,11 @@ fn run(
     engine: &EngineHandle,
     wanted: Option<&str>,
     enabled: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    monitor: &std::sync::Arc<Monitor>,
 ) -> anyhow::Result<()> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use parking_lot::Mutex;
     use std::collections::VecDeque;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
     let host = cpal::default_host();
@@ -113,9 +148,15 @@ fn run(
 
     let mut frac = 0f64;
     let mut last = [0f32; 2];
+    let mon = monitor.clone();
+    let mut gain = mon.gain();
+    // ~20 ms pour rejoindre le volume demandé : pas de clic quand on bouge le curseur
+    let glide = 1.0 - (-1.0 / (0.02 * dev_rate as f32)).exp();
     let mut fill = move |out: &mut [f32]| {
+        let target = mon.gain();
         let mut r = ring.lock();
         for frame in out.chunks_mut(channels) {
+            gain += (target - gain) * glide;
             // rééchantillonnage simple si la carte impose une autre fréquence
             frac += step;
             while frac >= 1.0 {
@@ -128,7 +169,7 @@ fn run(
                 frac -= 1.0;
             }
             for (i, s) in frame.iter_mut().enumerate() {
-                *s = if i < 2 { last[i] } else { 0.0 };
+                *s = if i < 2 { last[i] * gain } else { 0.0 };
             }
         }
     };

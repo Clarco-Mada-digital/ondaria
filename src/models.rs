@@ -51,7 +51,11 @@ pub struct Settings {
     pub output_device: Option<String>,
     pub scan_interval_min: u32,
     pub backup_keep_days: u32,
+    /// Rythme par défaut des sources distantes, en minutes (0 = automatique,
+    /// d'après le rythme de publication observé).
     pub remote_refresh_min: u32,
+    /// Recherche en ligne : jours de conservation des fichiers téléchargés.
+    pub online_keep_days: u32,
     pub alerts: Alerts,
     pub time_announce: TimeAnnounce,
     pub mic: MicSettings,
@@ -85,7 +89,8 @@ impl Default for Settings {
             output_device: None,
             scan_interval_min: 10,
             backup_keep_days: 14,
-            remote_refresh_min: 60,
+            remote_refresh_min: 0,
+            online_keep_days: 7,
             alerts: Alerts::default(),
             time_announce: TimeAnnounce::default(),
             mic: MicSettings::default(),
@@ -390,8 +395,14 @@ pub struct Source {
     pub link_max_age_days: u32,
     /// Nombre de vidéos récentes examinées à chaque vérification.
     pub link_scan: u32,
-    /// Vérifier toutes les N minutes (0 = réglage général).
+    /// Vérifier toutes les N minutes (0 = réglage général). Peut valoir
+    /// plusieurs jours ou semaines (ex. 10080 = une fois par semaine).
     pub check_every_min: u32,
+    /// Jours de vérification, 1 = lundi … 7 = dimanche (vide = tous les jours).
+    pub check_days: Vec<u8>,
+    /// Dossier où garder une copie de chaque fichier téléchargé : le cache est
+    /// nettoyé automatiquement, cette copie jamais (vide = pas de copie).
+    pub archive_dir: String,
     /// Plage horaire des vérifications « HH:MM » (vide = toute la journée).
     pub check_from: String,
     pub check_until: String,
@@ -432,6 +443,8 @@ impl Default for Source {
             link_max_age_days: 0,
             link_scan: 15,
             check_every_min: 0,
+            check_days: vec![],
+            archive_dir: String::new(),
             check_from: String::new(),
             check_until: String::new(),
             one_per_day: false,

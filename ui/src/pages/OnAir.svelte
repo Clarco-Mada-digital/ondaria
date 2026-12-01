@@ -1,18 +1,20 @@
 <script>
   import { onMount } from 'svelte';
-  import { live, post, get, put, act, serverNow } from '../lib/api.svelte.js';
+  import { live, post, get, put, act, serverNow, docs, toast } from '../lib/api.svelte.js';
   import { fmtDur, fmtTime, KIND_LABEL, today } from '../lib/util.js';
   import Tape from '../components/Tape.svelte';
   import Meter from '../components/Meter.svelte';
   import Icon from '../components/Icon.svelte';
   import Cartwall from '../components/Cartwall.svelte';
   import FilePicker from '../components/FilePicker.svelte';
+  import OnlineSearch from '../components/OnlineSearch.svelte';
   import { keyOf } from '../lib/shortcuts.svelte.js';
 
   let now = $state(Date.now());
   let picked = $state(null); // élément cliqué sur la bande
   let pickPos = $state({ x: 0, y: 0 });
   let addOpen = $state(false);
+  let onlineOpen = $state(false);
   let categories = $state([]);
   let fillCat = $state('');
   let nextShows = $state([]);
@@ -34,10 +36,19 @@
     let raf;
     const loop = () => { now = Date.now(); raf = requestAnimationFrame(loop); };
     raf = requestAnimationFrame(loop);
-    get('/library/stats').then((s) => { categories = s.categories.filter((c) => c.name); fillCat = categories[0]?.name || ''; });
+    loadCategories();
     get('/forecast?days=2').then((f) => (nextShows = f)).catch(() => {});
     return () => cancelAnimationFrame(raf);
   });
+
+  // Les mêmes catégories que dans la Bibliothèque, avec le nombre de titres
+  // réellement disponibles pour l'antenne.
+  async function loadCategories() {
+    const [cs, st] = await Promise.all([docs.list('categories'), get('/library/stats')]).catch(() => [[], { categories: [] }]);
+    const n = (name) => st.categories.filter((x) => x.name.toLowerCase() === name.toLowerCase()).reduce((a, x) => a + x.count, 0);
+    categories = cs.map((c) => ({ name: c.name, count: n(c.name) }));
+    if (!categories.some((c) => c.name === fillCat)) fillCat = categories.find((c) => c.count)?.name || categories[0]?.name || '';
+  }
 
   const skip = () => act(() => post('/player/skip'));
   const pause = () => act(() => post('/player/pause', { paused: !snap?.paused }));
@@ -92,7 +103,10 @@
     const to = d.target > d.from ? d.target - 1 : d.target;
     if (to !== d.from) moveTo(d.uid, to);
   }
-  const fill = () => act(() => post('/queue/fill', { category: fillCat, count: 3 }), '3 titres ajoutés');
+  const fill = async () => {
+    const r = await act(() => post('/queue/fill', { category: fillCat, count: 3 }));
+    toast(r.added ? `${r.added} titre(s) ajouté(s)` : `Aucun titre disponible dans « ${fillCat} »`, r.added ? 'ok' : 'warn');
+  };
   const playNow = (it) => act(() => post('/player/play', { track_id: it.track_id, path: it.path, mode: 'now' }));
 
   function pick(it, e) {
@@ -186,9 +200,10 @@
         <span class="chip">{queue.length} · {fmtDur(queueTotal, true)}</span>
         <div class="row right">
           <button onclick={() => (addOpen = true)}><Icon name="plus" size={15} /> Ajouter</button>
+          <button onclick={() => (onlineOpen = true)} title="Chercher un titre sur YouTube, SoundCloud… et l'ajouter à la file"><Icon name="globe" size={15} /> En ligne</button>
           <div class="seg">
-            <select bind:value={fillCat} style="border:0;border-radius:0">
-              {#each categories as c}<option value={c.name}>{c.name}</option>{/each}
+            <select bind:value={fillCat} style="border:0;border-radius:0" onfocus={loadCategories}>
+              {#each categories as c}<option value={c.name} disabled={!c.count}>{c.name} ({c.count})</option>{/each}
             </select>
             <button onclick={fill} title="Ajouter 3 titres de cette catégorie"><Icon name="shuffle" size={15} /> +3</button>
           </div>
@@ -243,6 +258,8 @@
     {/if}
   </div>
 {/if}
+
+{#if onlineOpen}<OnlineSearch onclose={() => (onlineOpen = false)} />{/if}
 
 {#if addOpen}
   <FilePicker title="Ajouter à la file" onclose={() => (addOpen = false)} onpick={(p, tr) => addPath(p, tr)} />

@@ -300,7 +300,21 @@
           <div class="field" style="grid-column:1/-1"><span>Rotation, horloge par défaut, secours</span>
             <a class="btn" href="#/programmation?t=rotation" style="width:fit-content;text-decoration:none"><Icon name="shuffle" size={14} /> Réglés dans Programmation › Rotation</a></div>
           <label class="field"><span>Réindexer les dossiers toutes les {s.scan_interval_min} min</span><input type="range" min="1" max="120" bind:value={s.scan_interval_min} oninput={mark} /></label>
-          <label class="field"><span>Télécharger les sources distantes toutes les {s.remote_refresh_min} min</span><input type="range" min="5" max="720" step="5" bind:value={s.remote_refresh_min} oninput={mark} /></label>
+          <label class="field"><span>Vérifier les sources distantes (liens, podcasts)</span>
+            <select bind:value={s.remote_refresh_min} onchange={mark}>
+              <option value={0}>Automatique (recommandé) : selon le rythme de publication</option>
+              <option value={30}>toutes les 30 min</option>
+              <option value={60}>toutes les heures</option>
+              <option value={180}>toutes les 3 h</option>
+              <option value={360}>toutes les 6 h</option>
+              <option value={720}>toutes les 12 h</option>
+              <option value={1440}>une fois par jour</option>
+              <option value={10080}>une fois par semaine</option>
+              {#if ![0, 30, 60, 180, 360, 720, 1440, 10080].includes(s.remote_refresh_min)}<option value={s.remote_refresh_min}>toutes les {s.remote_refresh_min} min</option>{/if}
+            </select>
+            <small>Automatique : une émission quotidienne est vérifiée toutes les 3 h, une hebdomadaire toutes les 12 h (au plus une fois par heure). Chaque source peut avoir son propre rythme.</small></label>
+          <label class="field"><span>Recherche en ligne : garder les fichiers téléchargés {s.online_keep_days} jour(s)</span><input type="range" min="1" max="60" bind:value={s.online_keep_days} oninput={mark} />
+            <small>Ensuite ils sont effacés, sauf ceux que vous avez choisi de garder (copiés dans un dossier de votre choix).</small></label>
           <label class="field"><span>Garder {s.backup_keep_days} jours de sauvegardes</span><input type="range" min="1" max="90" bind:value={s.backup_keep_days} oninput={mark} /></label>
         </div>
       {:else if tab === 'alertes'}
