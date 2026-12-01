@@ -23,7 +23,7 @@
 
     <Icon Id="OndariaIcon" SourceFile="packaging\icons\ondaria.ico" />
     <Property Id="ARPPRODUCTICON" Value="OndariaIcon" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/ondaria/ondaria" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Clarco-Mada-digital/ondaria" />
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
