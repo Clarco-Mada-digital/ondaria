@@ -166,6 +166,16 @@ export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/usr/lib/x86_64-linux-gnu:$LD_LIBRARY
 # corrigé dans la bibliothèque embarquée) : on se place donc dans « usr ».
 # Le dossier d'origine reste connu d'Ondaria pour les chemins relatifs (--data).
 export ONDARIA_CWD="$PWD"
+# GStreamer (le son dans la fenêtre : écoute des voix, aperçus…) : uniquement
+# celui de l'AppImage et ses greffons. Mélanger son cœur avec les greffons du
+# système, d'une autre version, fait planter WebKit dès qu'un son est lu.
+if [ -d "$HERE/usr/lib/gstreamer-1.0" ]; then
+  export GST_PLUGIN_SYSTEM_PATH_1_0="$HERE/usr/lib/gstreamer-1.0"
+  export GST_PLUGIN_PATH_1_0="$HERE/usr/lib/gstreamer-1.0"
+  export GST_PLUGIN_SCANNER_1_0="$HERE/usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
+  export GST_REGISTRY_1_0="${XDG_CACHE_HOME:-$HOME/.cache}/ondaria/gstreamer-1.0-registre.bin"
+  mkdir -p "$(dirname "$GST_REGISTRY_1_0")" 2>/dev/null
+fi
 cd "$HERE/usr" || exit 1
 exec "$HERE/usr/bin/ondaria" "$@"
 EOF
@@ -180,6 +190,28 @@ EOF
     cp -a "$wkdir/webkit2gtk-4.1" "$appdir/usr/lib/$MACHINE-linux-gnu/"
   else
     warn "dossier webkit2gtk-4.1 introuvable : l'AppImage dépendra du WebKit du système"
+  fi
+
+  # GStreamer : WebKit embarque son cœur, mais pas ses greffons. Sans eux, il
+  # chargerait ceux du système (autre version) et planterait à la lecture d'un
+  # son. On embarque ceux qui servent à lire de l'audio ; leurs dépendances
+  # sont rassemblées par linuxdeploy avec le reste.
+  local gstdir="$wkdir/gstreamer-1.0" gsthelp="$wkdir/gstreamer1.0/gstreamer-1.0"
+  if [[ -d "$gstdir" && -x "$gsthelp/gst-plugin-scanner" ]]; then
+    mkdir -p "$appdir/usr/lib/gstreamer-1.0" "$appdir/usr/lib/gstreamer1.0/gstreamer-1.0"
+    local p n=0
+    for p in coreelements typefindfunctions playback app autodetect audioconvert audioresample volume \
+             audioparsers id3demux apetag wavparse mpg123 ogg vorbis opus opusparse flac isomp4 \
+             pulseaudio alsa gio videoconvertscale videoconvert videoscale; do
+      [[ -f "$gstdir/libgst$p.so" ]] && cp "$gstdir/libgst$p.so" "$appdir/usr/lib/gstreamer-1.0/" && n=$((n + 1))
+    done
+    cp "$gsthelp/gst-plugin-scanner" "$appdir/usr/lib/gstreamer1.0/gstreamer-1.0/"
+    note "GStreamer : $n greffon(s) audio embarqué(s)"
+    for p in playback typefindfunctions audioconvert autodetect; do
+      [[ -f "$appdir/usr/lib/gstreamer-1.0/libgst$p.so" ]] || warn "greffon GStreamer « $p » absent : le son de la fenêtre risque de ne pas marcher"
+    done
+  else
+    warn "greffons GStreamer introuvables ($gstdir) : le son de la fenêtre dépendra du système"
   fi
 
   local ld=$TOOLS/linuxdeploy
@@ -271,7 +303,20 @@ PY
   cp packaging/flatpak/cargo-sources.json "$OUT/"
 
   local extra=()
-  flatpak remotes 2>/dev/null | grep -q '^flathub' && extra+=(--install-deps-from=flathub)
+  if flatpak remotes 2>/dev/null | grep -q '^flathub'; then
+    if [[ "${builder[0]}" == flatpak ]]; then
+      # Le flatpak-builder de Flathub ne peut pas installer lui-même
+      # l'environnement sans session D-Bus (serveur, CI) : on le fait avant.
+      local rt sdkext
+      rt=$(sed -n "s/^runtime-version: *'\{0,1\}\([0-9.]*\).*/\1/p" packaging/flatpak/org.ondaria.Ondaria.yml)
+      sdkext=$(flatpak remote-info --user flathub "org.gnome.Sdk//$rt" 2>/dev/null | sed -n 's/.*Sdk: *org.freedesktop.Sdk\/[^/]*\/\([0-9.]*\).*/\1/p')
+      say "▸ Environnement GNOME $rt"
+      flatpak install --user -y --noninteractive flathub "org.gnome.Platform//$rt" "org.gnome.Sdk//$rt" \
+        "org.freedesktop.Sdk.Extension.rust-stable//${sdkext:-25.08}" >/dev/null
+    else
+      extra+=(--install-deps-from=flathub)
+    fi
+  fi
 
   say "▸ Assemblage du Flatpak (télécharge l'environnement GNOME au premier passage)"
   "${builder[@]}" --user --force-clean --repo="$repo" "${extra[@]}" "$build" "$manifest"

@@ -58,6 +58,7 @@
   .dd :global(.dd-item) { justify-content: flex-start; gap: 8px; border: 0; background: transparent; padding: 7px 10px; border-radius: 6px; text-align: left; white-space: nowrap; width: 100%; }
   .dd :global(.dd-item:hover), .dd :global(.dd-item.on) { background: rgba(var(--accent-rgb), .12); }
   .dd :global(.dd-item.on) { color: var(--accent); }
+  .dd :global(.dd-item.danger) { color: var(--err); }
   .dd :global(.dd-sep) { height: 1px; background: var(--line); margin: 4px 2px; }
   .dd :global(.dd-label) { font-size: .7rem; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-2); padding: 6px 10px 2px; }
 </style>

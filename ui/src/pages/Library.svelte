@@ -26,7 +26,7 @@
   let lastClicked = null;
 
   const SORTS = [['title', 'Titre'], ['artist', 'Artiste'], ['recent', 'Ajout récent'], ['played', 'Dernière diffusion'], ['duration', 'Durée']];
-  const STATUSES = [['', 'Tous les titres'], ['active', 'En rotation'], ['disabled', 'Exclus de la rotation'], ['never', 'Jamais diffusés'], ['pending', 'Pas encore analysés'], ['missing', 'Fichiers manquants']];
+  const STATUSES = [['', 'Tous les titres'], ['active', 'En rotation'], ['disabled', 'Exclus de la rotation'], ['never', 'Jamais diffusés'], ['pending', 'Pas encore analysés'], ['missing', 'Fichiers manquants'], ['removed', 'Retirés de la bibliothèque']];
   const catOf = (name) => cats.find((c) => c.name === name);
   const count = (name) => stats?.categories.find((c) => c.name === name)?.count || 0;
   const folderCount = (id) => stats?.folders?.find((f) => f.id === id)?.count || 0;
@@ -127,6 +127,39 @@
     }
     loadMeta();
   }
+  // Supprimer de la bibliothèque : téléchargements effacés, manquants oubliés,
+  // fichiers de vos dossiers seulement cachés (jamais effacés du disque).
+  async function removeTracks(list) {
+    if (!list.length) return;
+    const dl = list.filter((t) => /[\\/]cache[\\/]/.test(t.path)).length;
+    const msg = list.length === 1 ? `Supprimer « ${list[0].title || basename(list[0].path)} » de la bibliothèque ?` : `Supprimer ${list.length} titre(s) de la bibliothèque ?`;
+    if (!confirm(`${msg}\n\n• Ils ne s'affichent plus et ne passent plus à l'antenne.\n• Fichiers téléchargés par Ondaria${dl ? ` (${dl})` : ''} : effacés du disque pour libérer la place.\n• Fichiers manquants : oubliés.\n• Vos propres fichiers restent sur le disque (filtre « Retirés de la bibliothèque » pour les remettre).`)) return;
+    const r = await act(() => post('/tracks/remove', { ids: list.map((t) => t.id) }));
+    const parts = [];
+    if (r.deleted_files) parts.push(`${r.deleted_files} fichier(s) téléchargé(s) effacé(s)`);
+    if (r.forgotten) parts.push(`${r.forgotten} manquant(s) oublié(s)`);
+    if (r.hidden) parts.push(`${r.hidden} retiré(s) de la bibliothèque`);
+    toast(parts.join(' · ') || 'Rien à supprimer');
+    const gone = new Set(list.map((t) => t.id));
+    items = items.filter((t) => !gone.has(t.id));
+    total = Math.max(0, total - gone.size);
+    selected = new Set();
+    detail = null;
+    loadMeta();
+  }
+  async function restoreTracks(list) {
+    const r = await act(() => post('/tracks/restore', { ids: list.map((t) => t.id) }));
+    toast(`${r.restored} titre(s) remis dans la bibliothèque`);
+    const back = new Set(list.map((t) => t.id));
+    items = items.filter((t) => !back.has(t.id));
+    selected = new Set();
+    loadMeta();
+  }
+  async function forgetMissing() {
+    const r = await get('/tracks?status=missing&limit=1000');
+    if (!r.items.length) return;
+    await removeTracks(r.items);
+  }
   async function bulkQueue(mode) {
     const list = items.filter((x) => selected.has(x.id));
     const ordered = mode === 'next' ? [...list].reverse() : list;
@@ -159,7 +192,9 @@
       <div class="row right wrap stats">
         <span class="chip">{stats.total} titres · {fmtDur(stats.duration, true)}</span>
         {#if stats.analyzed < stats.total}<button class="chip" onclick={() => setFilter(() => (status = 'pending'))}>{stats.total - stats.analyzed} à analyser</button>{/if}
-        {#if stats.missing}<button class="chip warn" onclick={() => setFilter(() => (status = 'missing'))}>{stats.missing} manquants</button>{/if}
+        {#if stats.missing}<button class="chip warn" onclick={() => setFilter(() => (status = 'missing'))}>{stats.missing} manquants</button>
+          {#if status === 'missing'}<button class="chip" onclick={forgetMissing} title="Retirer de la liste tous les fichiers manquants"><Icon name="trash" size={12} /> Tout oublier</button>{/if}{/if}
+        {#if stats.removed}<button class="chip" onclick={() => setFilter(() => (status = 'removed'))} title="Titres retirés à la main : les remettre ?">{stats.removed} retiré(s)</button>{/if}
         {#if live.status?.scanning}<span class="chip accent"><span class="dot pulse"></span> indexation…</span>{/if}
       </div>
     {/if}
@@ -254,6 +289,11 @@
         <button class="small" onclick={() => bulkQueue('next')}><Icon name="next" size={13} /> Ensuite</button>
         <button class="small" onclick={() => bulk({ enabled: false }, 'exclus de la rotation')}>Exclure</button>
         <button class="small" onclick={() => bulk({ enabled: true }, 'réintégrés')}>Réintégrer</button>
+        {#if status === 'removed'}
+          <button class="small" onclick={() => restoreTracks(items.filter((x) => selected.has(x.id)))}><Icon name="refresh" size={13} /> Remettre dans la bibliothèque</button>
+        {:else}
+          <button class="small danger" onclick={() => removeTracks(items.filter((x) => selected.has(x.id)))}><Icon name="trash" size={13} /> Supprimer</button>
+        {/if}
         <button class="ghost small right" onclick={() => (selected = new Set())}><Icon name="x" size={13} /> Annuler</button>
       </div>
     {/if}
@@ -292,6 +332,11 @@
               <button class="dd-item" onclick={() => { close(); detail = { ...tr }; }}><Icon name="edit" size={14} /> Détails et calage…</button>
               <button class="dd-item" onclick={() => { close(); toggle(tr); }}><Icon name={tr.enabled ? 'x' : 'check'} size={14} /> {tr.enabled ? 'Exclure de la rotation' : 'Réintégrer dans la rotation'}</button>
               <button class="dd-item" onclick={() => { close(); act(() => post(`/tracks/${tr.id}/reanalyze`), 'Nouvelle analyse programmée'); }}><Icon name="refresh" size={14} /> Réanalyser</button>
+              {#if status === 'removed'}
+                <button class="dd-item" onclick={() => { close(); restoreTracks([tr]); }}><Icon name="refresh" size={14} /> Remettre dans la bibliothèque</button>
+              {:else}
+                <button class="dd-item danger" onclick={() => { close(); removeTracks([tr]); }}><Icon name="trash" size={14} /> {tr.missing ? 'Oublier (fichier manquant)' : 'Supprimer de la bibliothèque'}</button>
+              {/if}
               <div class="dd-sep"></div>
               <div class="dd-label mono" style="text-transform:none;white-space:normal;word-break:break-all">{tr.path}</div>
             {/snippet}
@@ -365,6 +410,7 @@
     </div>
     <div class="row">
       <button onclick={() => act(() => post(`/tracks/${detail.id}/reanalyze`), 'Nouvelle analyse programmée')}><Icon name="refresh" size={14} /> Réanalyser</button>
+      <button class="danger" onclick={() => removeTracks([detail])}><Icon name="trash" size={14} /> Supprimer</button>
       <button class="primary right" onclick={saveDetail}>Enregistrer</button>
     </div>
   </Modal>

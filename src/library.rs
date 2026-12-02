@@ -190,6 +190,56 @@ pub fn reassign_folder_category(db: &Db, folder_id: &str, old_cat: &str, new_cat
     })
 }
 
+#[derive(Serialize, Default, Debug)]
+pub struct RemoveReport {
+    /// Fichiers téléchargés par Ondaria effacés du disque
+    pub deleted_files: usize,
+    /// Titres manquants oubliés
+    pub forgotten: usize,
+    /// Fichiers de vos dossiers retirés de la bibliothèque (gardés sur le disque)
+    pub hidden: usize,
+}
+
+/// Retire des titres de la bibliothèque :
+/// - un fichier téléchargé par Ondaria (dans `cache`) est effacé pour libérer la place ;
+/// - un titre manquant est oublié ;
+/// - un fichier de vos dossiers est seulement caché (jamais effacé) : il ne
+///   s'affiche plus, ne passe plus à l'antenne et n'est pas réindexé.
+pub fn remove_tracks(db: &Db, data_dir: &Path, ids: &[i64]) -> Result<RemoveReport> {
+    let cache = data_dir.join("cache");
+    let cache = cache.canonicalize().unwrap_or(cache);
+    let mut rep = RemoveReport::default();
+    for id in ids {
+        let Some(t) = get_track(db, *id) else { continue };
+        let p = Path::new(&t.path);
+        let in_cache = p.canonicalize().map(|c| c.starts_with(&cache)).unwrap_or(false);
+        if in_cache {
+            match std::fs::remove_file(p) {
+                Ok(()) => rep.deleted_files += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => rep.forgotten += 1,
+                Err(e) => anyhow::bail!("impossible d'effacer {} : {e}", t.path),
+            }
+            db.with(|c| c.execute("DELETE FROM tracks WHERE id=?1", [id]))?;
+        } else if t.missing || !p.exists() {
+            db.with(|c| c.execute("DELETE FROM tracks WHERE id=?1", [id]))?;
+            rep.forgotten += 1;
+        } else {
+            db.with(|c| c.execute("UPDATE tracks SET removed=1 WHERE id=?1", [id]))?;
+            rep.hidden += 1;
+        }
+    }
+    Ok(rep)
+}
+
+/// Remet dans la bibliothèque des titres retirés à la main.
+pub fn restore_tracks(db: &Db, ids: &[i64]) -> Result<usize> {
+    let mut n = 0;
+    for id in ids {
+        n += db.with(|c| c.execute("UPDATE tracks SET removed=0 WHERE id=?1", [id]))?;
+    }
+    Ok(n)
+}
+
 /// Les catégories déclarées (noms en minuscules).
 pub fn defined_categories(db: &Db) -> HashSet<String> {
     db.doc_list_typed::<crate::models::Category>(crate::models::K_CATEGORIES).into_iter().map(|c| c.name.to_lowercase()).collect()
@@ -302,7 +352,7 @@ pub fn start_analyzer(db: Db, wake: Arc<AtomicBool>) {
         .spawn(move || loop {
             let next: Option<(i64, String)> = db
                 .with(|c| {
-                    c.query_row("SELECT id,path FROM tracks WHERE analyzed=0 AND missing=0 LIMIT 1", [], |r| {
+                    c.query_row("SELECT id,path FROM tracks WHERE analyzed=0 AND missing=0 AND removed=0 LIMIT 1", [], |r| {
                         Ok((r.get(0)?, r.get(1)?))
                     })
                     .optional()
@@ -429,6 +479,35 @@ mod tests {
     }
     fn get(db: &Db, path: &str) -> (Option<String>, String, i64) {
         db.with(|c| c.query_row("SELECT folder_id,category,missing FROM tracks WHERE path=?1", [path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))).unwrap()
+    }
+
+    #[test]
+    fn suppression_de_la_bibliotheque() {
+        let dir = std::env::temp_dir().join(format!("ondaria-suppr-{}", crate::rules::rand_u64()));
+        let cache = dir.join("cache").join("en-ligne");
+        let music = dir.join("musique");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&music).unwrap();
+        let db = Db::open(&dir.join("t.db")).unwrap();
+        let (dl, mine) = (cache.join("dl.mp3"), music.join("a.mp3"));
+        std::fs::write(&dl, b"x").unwrap();
+        std::fs::write(&mine, b"x").unwrap();
+        for p in [&dl, &mine, &music.join("parti.mp3")] {
+            track(&db, &p.to_string_lossy(), None, "");
+        }
+        let id = |p: &Path| get_track_by_path(&db, &p.to_string_lossy()).unwrap().id;
+        let ids = [id(&dl), id(&mine), id(&music.join("parti.mp3"))];
+        let r = remove_tracks(&db, &dir, &ids).unwrap();
+        assert_eq!((r.deleted_files, r.forgotten, r.hidden), (1, 1, 1));
+        assert!(!dl.exists(), "le téléchargement est effacé");
+        assert!(mine.exists(), "un fichier de l'utilisateur n'est jamais effacé");
+        assert!(get_track(&db, ids[0]).is_none() && get_track(&db, ids[2]).is_none());
+        // caché, et le reste après une réindexation
+        ensure_file(&db, &mine, None).unwrap();
+        let removed: i64 = db.with(|c| c.query_row("SELECT removed FROM tracks WHERE id=?1", [ids[1]], |r| r.get(0))).unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(restore_tracks(&db, &[ids[1]]).unwrap(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Après un import : les titres d'anciens dossiers ne passent plus à

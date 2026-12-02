@@ -65,6 +65,23 @@
       monitorTimer = null;
     }, body.volume !== undefined ? 60 : 0);
   }
+  // Listes à gauche / détail à droite : en choisissant un élément (ou « Nouveau »),
+  // le détail s'affiche depuis son début, même si la page était descendue.
+  function revealDetail(e) {
+    const hit = e.target.closest?.('.split > .col:first-child .item-card, .split > .col:first-child > button.primary');
+    if (!hit) return;
+    const content = e.currentTarget;
+    requestAnimationFrame(() => {
+      const split = hit.closest('.split');
+      const detail = split?.children[1];
+      if (!split || !detail) return;
+      const top = content.getBoundingClientRect().top;
+      const dTop = detail.getBoundingClientRect().top;
+      if (dTop < top || dTop > top + content.clientHeight * 0.5) content.scrollTo({ top: content.scrollTop + split.getBoundingClientRect().top - top - 8 });
+      // un panneau de détail qui défile lui-même repart aussi du haut
+      detail.querySelectorAll('.panel').forEach((p) => p.scrollHeight > p.clientHeight && (p.scrollTop = 0));
+    });
+  }
   let micHeld = null;
   const desktop = typeof window !== 'undefined' && !!window.ondariaDesktop;
 
@@ -299,7 +316,7 @@
           <button class="ghost icon" onclick={() => (savedFile.path = '')} aria-label="Fermer"><Icon name="x" size={13} /></button>
         </div>
       {/if}
-      <section class="content">
+      <section class="content" onclickcapture={revealDetail}>
         {#if route === 'antenne'}<OnAir />
         {:else if route === 'bibliotheque'}<Library />
         {:else if route === 'programmation'}<Programming />

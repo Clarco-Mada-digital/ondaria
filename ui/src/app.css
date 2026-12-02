@@ -130,10 +130,18 @@ table.list tr:hover td { background: color-mix(in srgb, var(--bg-3) 60%, transpa
 .tabs button.on { color: var(--ink); border-bottom-color: var(--accent); }
 
 .split { display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); gap: var(--gap); align-items: start; }
+/* La liste de gauche reste à l'écran et défile seule : plus besoin de remonter
+   toute la page pour voir le détail d'un élément du bas de la liste. */
+.split > .col:first-child { position: sticky; top: 0; max-height: calc(100dvh - 96px); overflow-y: auto; overscroll-behavior: contain;
+  padding: 2px 6px 8px 2px; scrollbar-width: thin; }
+.split > .col:first-child > button.primary:first-child { position: sticky; top: 0; z-index: 2; box-shadow: 0 6px 12px -6px var(--bg); }
 /* une colonne ne s'élargit jamais au-delà de la page : c'est son contenu qui défile */
 .split > *, .col > *, .grid2 > *, .grid3 > * { min-width: 0; }
 .panel { min-width: 0; }
-@media (max-width: 860px) { .split { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 860px) {
+  .split { grid-template-columns: minmax(0, 1fr); }
+  .split > .col:first-child { position: static; max-height: 45vh; }
+}
 
 /* Écrans tactiles : ce qui n'apparaît qu'au survol de la souris reste visible */
 @media (hover: none) {

@@ -172,6 +172,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/tracks", get(tracks))
         .route("/tracks/{id}", patch(track_patch))
         .route("/tracks/bulk", post(tracks_bulk))
+        .route("/tracks/remove", post(tracks_remove))
+        .route("/tracks/restore", post(tracks_restore))
         .route("/tracks/{id}/peaks", get(track_peaks))
         .route("/tracks/{id}/reanalyze", post(track_reanalyze))
         .route("/library/stats", get(lib_stats))
@@ -634,12 +636,13 @@ async fn tracks(State(app): S, Query(q): Query<TrackQuery>) -> R {
             _ => "lower(title)",
         };
         let status = match (q.missing, q.status.as_str()) {
-            (true, _) | (_, "missing") => " AND missing=1",
-            (_, "disabled") => " AND enabled=0",
-            (_, "pending") => " AND analyzed=0 AND missing=0",
-            (_, "never") => " AND play_count=0 AND missing=0",
-            (_, "active") => " AND enabled=1 AND missing=0",
-            _ => "",
+            (_, "removed") => " AND removed=1",
+            (true, _) | (_, "missing") => " AND removed=0 AND missing=1",
+            (_, "disabled") => " AND removed=0 AND enabled=0",
+            (_, "pending") => " AND removed=0 AND analyzed=0 AND missing=0",
+            (_, "never") => " AND removed=0 AND play_count=0 AND missing=0",
+            (_, "active") => " AND removed=0 AND enabled=1 AND missing=0",
+            _ => " AND removed=0",
         };
         let wh = format!(
             "WHERE (lower(title) LIKE ?1 OR lower(artist) LIKE ?1 OR lower(album) LIKE ?1 OR lower(path) LIKE ?1)
@@ -689,6 +692,26 @@ async fn tracks_bulk(State(app): S, me: Me, Json(r): Json<BulkReq>) -> R {
     Ok(Json(json!({ "updated": n })))
 }
 
+#[derive(Deserialize)]
+struct IdsReq {
+    ids: Vec<i64>,
+}
+
+/// Supprimer de la bibliothèque (voir `library::remove_tracks`).
+async fn tracks_remove(State(app): S, me: Me, Json(r): Json<IdsReq>) -> R {
+    need(&me, Role::Programmer)?;
+    let (db, dir) = (app.db.clone(), app.data_dir.clone());
+    let rep = blocking(move || library::remove_tracks(&db, &dir, &r.ids)).await?;
+    Ok(Json(json!(rep)))
+}
+
+async fn tracks_restore(State(app): S, me: Me, Json(r): Json<IdsReq>) -> R {
+    need(&me, Role::Programmer)?;
+    let db = app.db.clone();
+    let n = blocking(move || library::restore_tracks(&db, &r.ids)).await?;
+    Ok(Json(json!({ "restored": n })))
+}
+
 async fn track_patch(State(app): S, me: Me, AxPath(id): AxPath<i64>, Json(v): Json<Value>) -> R {
     need(&me, Role::Programmer)?;
     let db = app.db.clone();
@@ -732,22 +755,23 @@ async fn lib_stats(State(app): S) -> R {
     let v = blocking(move || {
         db.with(|c| {
             let (total, analyzed, missing, dur): (i64, i64, i64, f64) = c.query_row(
-                "SELECT COUNT(*), SUM(analyzed>0), SUM(missing), COALESCE(SUM(duration),0) FROM tracks",
+                "SELECT COUNT(*), SUM(analyzed>0), SUM(missing), COALESCE(SUM(duration),0) FROM tracks WHERE removed=0",
                 [],
                 |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0), r.get::<_, Option<i64>>(2)?.unwrap_or(0), r.get(3)?)),
             )?;
-            let mut st = c.prepare("SELECT category, COUNT(*) FROM tracks WHERE missing=0 GROUP BY category ORDER BY 2 DESC")?;
+            let mut st = c.prepare("SELECT category, COUNT(*) FROM tracks WHERE missing=0 AND removed=0 GROUP BY category ORDER BY 2 DESC")?;
             let cats: Vec<Value> = st
                 .query_map([], |r| Ok(json!({ "name": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)? })))?
                 .filter_map(|x| x.ok())
                 .collect();
-            let mut st = c.prepare("SELECT COALESCE(folder_id,''), COUNT(*), SUM(missing) FROM tracks GROUP BY folder_id")?;
+            let mut st = c.prepare("SELECT COALESCE(folder_id,''), COUNT(*), SUM(missing) FROM tracks WHERE removed=0 GROUP BY folder_id")?;
             let folders: Vec<Value> = st
                 .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)?, "missing": r.get::<_, Option<i64>>(2)?.unwrap_or(0) })))?
                 .filter_map(|x| x.ok())
                 .collect();
-            let disabled: i64 = c.query_row("SELECT COUNT(*) FROM tracks WHERE enabled=0", [], |r| r.get(0))?;
-            Ok(json!({ "total": total, "analyzed": analyzed, "missing": missing, "disabled": disabled, "duration": dur, "categories": cats, "folders": folders }))
+            let disabled: i64 = c.query_row("SELECT COUNT(*) FROM tracks WHERE enabled=0 AND removed=0", [], |r| r.get(0))?;
+            let removed: i64 = c.query_row("SELECT COUNT(*) FROM tracks WHERE removed=1", [], |r| r.get(0))?;
+            Ok(json!({ "total": total, "analyzed": analyzed, "missing": missing, "disabled": disabled, "removed": removed, "duration": dur, "categories": cats, "folders": folders }))
         })
     })
     .await?;
@@ -1688,7 +1712,7 @@ fn import_impact(app: &App, docs: &Value) -> anyhow::Result<Value> {
         arr(K_CATEGORIES).iter().filter_map(|c| c.get("name").and_then(|n| n.as_str()).map(|n| n.to_lowercase())).collect();
     let ids: std::collections::HashSet<&str> = new_folders.iter().map(|(i, _)| i.as_str()).collect();
     let rows: Vec<(String, String)> = app.db.with(|c| {
-        let mut st = c.prepare("SELECT folder_id, category FROM tracks WHERE missing=0 AND folder_id IS NOT NULL")?;
+        let mut st = c.prepare("SELECT folder_id, category FROM tracks WHERE missing=0 AND removed=0 AND folder_id IS NOT NULL")?;
         let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(|x| x.ok()).collect();
         Ok(v)
     })?;

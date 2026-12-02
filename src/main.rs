@@ -130,8 +130,8 @@ fn first_run(db: &db::Db) -> Result<()> {
         name: "Rotation standard".into(),
         color: "#e8a33d".into(),
         items: vec![
-            ClockItem::Category { category: "Jingles".into(), count: 1 },
-            ClockItem::Category { category: "Musique".into(), count: 3 },
+            ClockItem::Category { category: "Jingles".into(), count: 1 }.into(),
+            ClockItem::Category { category: "Musique".into(), count: 3 }.into(),
         ],
     };
     db.doc_put_typed(K_CLOCKS, &cid, &clock, "installation")?;

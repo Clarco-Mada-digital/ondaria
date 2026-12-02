@@ -482,13 +482,69 @@ fn three() -> u32 {
     3
 }
 
+/// Quand un élément d'horloge a le droit de passer (tout vide = toujours).
+/// Ex. le jingle « Bonne journée » : seulement de 6:00 à 12:00.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct ItemWhen {
+    /// Jours autorisés, 0 = lundi … 6 = dimanche (vide = tous)
+    pub days: Vec<u8>,
+    /// Plage horaire « HH:MM » (peut passer minuit : 22:00 → 02:00)
+    pub from: String,
+    pub until: String,
+    /// Période « AAAA-MM-JJ » (incluse)
+    pub date_from: String,
+    pub date_until: String,
+}
+
+impl ItemWhen {
+    pub fn allows(&self, at: chrono::NaiveDateTime) -> bool {
+        use chrono::{Datelike, NaiveDate, NaiveTime};
+        if !self.days.is_empty() && !self.days.contains(&(at.date().weekday().num_days_from_monday() as u8)) {
+            return false;
+        }
+        let d = |s: &str| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok();
+        if d(&self.date_from).is_some_and(|f| at.date() < f) || d(&self.date_until).is_some_and(|u| at.date() > u) {
+            return false;
+        }
+        let t = |s: &str| NaiveTime::parse_from_str(s.trim(), "%H:%M").ok();
+        let now = at.time();
+        match (t(&self.from), t(&self.until)) {
+            (Some(f), Some(u)) if f <= u => f <= now && now < u,
+            (Some(f), Some(u)) => now >= f || now < u, // passe minuit
+            (Some(f), None) => now >= f,
+            (None, Some(u)) => now < u,
+            (None, None) => true,
+        }
+    }
+}
+
+/// Un élément d'horloge et ses conditions de passage.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ClockEntry {
+    #[serde(flatten)]
+    pub item: ClockItem,
+    #[serde(default, skip_serializing_if = "is_default_when")]
+    pub when: ItemWhen,
+}
+
+fn is_default_when(w: &ItemWhen) -> bool {
+    *w == ItemWhen::default()
+}
+
+impl From<ClockItem> for ClockEntry {
+    fn from(item: ClockItem) -> Self {
+        Self { item, when: ItemWhen::default() }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Clock {
     pub id: String,
     pub name: String,
     pub color: String,
-    pub items: Vec<ClockItem>,
+    pub items: Vec<ClockEntry>,
 }
 
 /// Une plage de la grille hebdomadaire : de `start` à `end` (minutes), tel jour → telle horloge.
@@ -736,4 +792,32 @@ pub struct Cart {
     pub fade_out: f32,
     /// Jingle : rejouer en boucle jusqu'au prochain appui.
     pub looping: bool,
+}
+
+#[cfg(test)]
+mod tests_clock {
+    use super::*;
+    use chrono::NaiveDate;
+
+    #[test]
+    fn conditions_des_elements_d_horloge() {
+        // les horloges déjà enregistrées (sans conditions) se lisent toujours
+        let c: Clock = serde_json::from_str(r#"{"id":"a","items":[{"type":"category","category":"Jingles","count":1},{"type":"spot_break"}]}"#).unwrap();
+        assert_eq!(c.items.len(), 2);
+        assert!(matches!(c.items[0].item, ClockItem::Category { .. }));
+        assert_eq!(c.items[0].when, ItemWhen::default());
+        // et sont réécrites à l'identique
+        assert!(!serde_json::to_string(&c).unwrap().contains("when"));
+
+        let at = |d: u32, h: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap().and_hms_opt(h, 0, 0).unwrap(); // 1er déc. 2026 = mardi
+        let matin = ItemWhen { from: "06:00".into(), until: "12:00".into(), ..Default::default() };
+        assert!(matin.allows(at(1, 8)));
+        assert!(!matin.allows(at(1, 20)));
+        let nuit = ItemWhen { from: "22:00".into(), until: "02:00".into(), ..Default::default() };
+        assert!(nuit.allows(at(1, 23)) && nuit.allows(at(1, 1)) && !nuit.allows(at(1, 12)));
+        let weekend = ItemWhen { days: vec![5, 6], ..Default::default() };
+        assert!(!weekend.allows(at(1, 9)) && weekend.allows(at(5, 9)));
+        let noel = ItemWhen { date_from: "2026-12-20".into(), date_until: "2026-12-26".into(), ..Default::default() };
+        assert!(!noel.allows(at(1, 9)) && noel.allows(at(24, 9)) && noel.allows(at(26, 23)));
+    }
 }

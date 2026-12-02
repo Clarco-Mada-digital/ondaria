@@ -109,6 +109,11 @@ impl Db {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
+        // Titres retirés de la bibliothèque à la main : cachés partout, jamais
+        // réindexés ni diffusés par l'automate (le fichier reste sur le disque).
+        if !conn.prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name='removed'")?.exists([])? {
+            conn.execute_batch("ALTER TABLE tracks ADD COLUMN removed INTEGER NOT NULL DEFAULT 0")?;
+        }
         Ok(Self { conn: Arc::new(Mutex::new(conn)) })
     }
 
@@ -121,7 +126,7 @@ impl Db {
 
     pub fn doc_list(&self, kind: &str) -> Result<Vec<Value>> {
         self.with(|c| {
-            let mut st = c.prepare("SELECT data FROM docs WHERE kind=?1 AND deleted=0 ORDER BY updated_at")?;
+            let mut st = c.prepare("SELECT data FROM docs WHERE kind=?1 AND deleted=0 ORDER BY rowid")?;
             let rows = st.query_map([kind], |r| r.get::<_, String>(0))?;
             Ok(rows.filter_map(|r| r.ok()).filter_map(|s| serde_json::from_str(&s).ok()).collect())
         })

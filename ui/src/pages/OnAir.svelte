@@ -283,7 +283,7 @@
       </div>
     </div>
     <div class="panel col right-panel">
-      <div class="seg tabs">
+      <div class="seg rtabs">
         <button class:on={rightTab === 'cart'} onclick={() => (rightTab = 'cart')}><Icon name="bolt" size={14} /> Cartwall</button>
         <button class:on={rightTab === 'online'} onclick={() => (rightTab = 'online')}><Icon name="globe" size={14} /> En ligne</button>
       </div>
@@ -365,7 +365,7 @@
   .qrow.drop-before::before { top: -2px; }
   .qrow.drop-in::before { content: ''; position: absolute; left: 0; right: 0; top: -2px; height: 3px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 8px var(--accent); z-index: 2; }
   .qlist.dropping { outline: 2px dashed rgba(var(--accent-rgb), .5); outline-offset: 2px; border-radius: 6px; min-height: 60px; }
-  .right-panel .tabs { align-self: flex-start; }
+  .right-panel .rtabs { align-self: flex-start; }
   .hidden { display: none; }
   .drag-ghost { position: fixed; z-index: 400; pointer-events: none; max-width: 300px; padding: 6px 10px; border-radius: 8px; background: var(--bg-2, var(--bg)); border: 1px solid var(--accent);
     box-shadow: 0 10px 30px rgba(0,0,0,.4); font-size: .85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

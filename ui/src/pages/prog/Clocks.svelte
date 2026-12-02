@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { docs, act, duplicateDoc } from '../../lib/api.svelte.js';
-  import { PALETTE, basename, clone } from '../../lib/util.js';
+  import { PALETTE, basename, clone, DAYS } from '../../lib/util.js';
   import Icon from '../../components/Icon.svelte';
   import FilePicker from '../../components/FilePicker.svelte';
 
@@ -84,9 +84,38 @@
     return it;
   }
   function changeType(i, type) {
-    sel.items[i] = blankItem(type);
+    const when = sel.items[i].when;
+    sel.items[i] = { ...blankItem(type), ...(when ? { when } : {}) };
     dirty = true;
   }
+
+  // Conditions de passage d'un élément (jours, heures, période) : repliées par défaut
+  let openWhen = $state(new Set());
+  const toggleWhen = (i) => { const n = new Set(openWhen); n.has(i) ? n.delete(i) : n.add(i); openWhen = n; };
+  const W = (it) => (it.when ??= { days: [], from: '', until: '', date_from: '', date_until: '' });
+  const hasWhen = (w) => !!w && (w.days?.length || w.from || w.until || w.date_from || w.date_until);
+  const fmtD = (d) => d.split('-').reverse().slice(0, 2).join('/');
+  function whenText(w) {
+    if (!hasWhen(w)) return '';
+    const p = [];
+    if (w.days?.length) p.push([...w.days].sort().map((d) => DAYS[d]).join(' '));
+    if (w.from || w.until) p.push(`${w.from || '00:00'}–${w.until || '24:00'}`);
+    if (w.date_from || w.date_until) p.push(w.date_from && w.date_until ? `du ${fmtD(w.date_from)} au ${fmtD(w.date_until)}` : w.date_from ? `dès le ${fmtD(w.date_from)}` : `jusqu'au ${fmtD(w.date_until)}`);
+    return p.join(' · ');
+  }
+  function toggleDay(it, d) {
+    const w = W(it);
+    w.days = w.days?.includes(d) ? w.days.filter((x) => x !== d) : [...(w.days || []), d];
+    dirty = true;
+  }
+  function clearWhen(it) {
+    delete it.when;
+    sel.items = [...sel.items];
+    dirty = true;
+  }
+  const PRESETS = [
+    ['Matin', '06:00', '12:00'], ['Après-midi', '12:00', '18:00'], ['Soir', '18:00', '23:00'], ['Nuit', '23:00', '06:00'],
+  ];
   function addItem(type) {
     const it = { type };
     if (type === 'category') { it.category = cats[0]?.name || ''; it.count = 1; }
@@ -126,7 +155,7 @@
     <button class="primary" onclick={create}><Icon name="plus" size={15} /> Nouvelle horloge</button>
     <div class="card-list">
       {#each clocks as c (c.id)}
-        <button class="item-card" class:sel={sel?.id === c.id} onclick={() => { sel = clone(c); dirty = false; }}>
+        <button class="item-card" class:sel={sel?.id === c.id} onclick={() => { sel = clone(c); dirty = false; openWhen = new Set(); }}>
           <span class="swatch" style="background:{c.color}"></span>
           <span class="grow"><b>{c.name}</b><span class="tiny muted" style="display:block">{c.items.length} élément(s) en boucle</span></span>
         </button>
@@ -170,10 +199,36 @@
                 <button class="grow small" onclick={() => (picking = { i, f: 'path' })}>{it.path ? basename(it.path) : 'Choisir un fichier'}</button>
               {/if}
               <div class="row right" style="gap:0">
+                {#if hasWhen(it.when)}<span class="chip when-chip" title="Cet élément ne passe que dans ces conditions">{whenText(it.when)}</span>{/if}
+                <button class="ghost icon" class:on={openWhen.has(i)} onclick={() => toggleWhen(i)} title="Plus de paramètres : jours, heures, période"><Icon name="settings" size={13} /></button>
                 <button class="ghost icon" disabled={i === 0} onclick={() => move(i, -1)}><Icon name="up" size={13} /></button>
                 <button class="ghost icon" disabled={i === sel.items.length - 1} onclick={() => move(i, 1)}><Icon name="down" size={13} /></button>
-                <button class="ghost icon danger" onclick={() => { sel.items = sel.items.filter((_, j) => j !== i); dirty = true; }}><Icon name="x" size={13} /></button>
+                <button class="ghost icon danger" onclick={() => { sel.items = sel.items.filter((_, j) => j !== i); openWhen = new Set(); dirty = true; }}><Icon name="x" size={13} /></button>
               </div>
+              {#if openWhen.has(i)}
+                <div class="when">
+                  <div class="small muted">Ne passer cet élément que… <span class="tiny">(rien de choisi = toujours ; sinon il est sauté et l'horloge passe au suivant)</span></div>
+                  <div class="row wrap" style="gap:6px">
+                    <span class="small lbl">Jours</span>
+                    {#each DAYS as d, k}<button class="chip" class:on={it.when?.days?.includes(k)} onclick={() => toggleDay(it, k)}>{d}</button>{/each}
+                  </div>
+                  <div class="row wrap" style="gap:6px">
+                    <span class="small lbl">Heures</span>
+                    <input type="time" value={it.when?.from || ''} oninput={(e) => { W(it).from = e.currentTarget.value; dirty = true; }} />
+                    <span class="small">à</span>
+                    <input type="time" value={it.when?.until || ''} oninput={(e) => { W(it).until = e.currentTarget.value; dirty = true; }} />
+                    {#each PRESETS as [l, f, u]}<button class="chip" class:on={it.when?.from === f && it.when?.until === u} onclick={() => { W(it).from = f; W(it).until = u; dirty = true; }}>{l}</button>{/each}
+                  </div>
+                  <div class="row wrap" style="gap:6px">
+                    <span class="small lbl">Période</span>
+                    <input type="date" value={it.when?.date_from || ''} oninput={(e) => { W(it).date_from = e.currentTarget.value; dirty = true; }} />
+                    <span class="small">au</span>
+                    <input type="date" value={it.when?.date_until || ''} oninput={(e) => { W(it).date_until = e.currentTarget.value; dirty = true; }} />
+                    <span class="tiny muted">ex. jingles de Noël</span>
+                  </div>
+                  {#if hasWhen(it.when)}<div><button class="small ghost" onclick={() => clearWhen(it)}><Icon name="x" size={12} /> Toujours passer (retirer les conditions)</button></div>{/if}
+                </div>
+              {/if}
             </div>
           {/each}
         </div>
@@ -201,5 +256,8 @@
   .clock-ed { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
   .dial { display: flex; flex-direction: column; align-items: center; gap: 6px; }
   .title-input { font-size: 1.2rem; font-weight: 700; background: transparent; border-color: transparent; }
+  .when { flex-basis: 100%; display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; margin-top: 4px; border-radius: 6px; background: var(--bg-2); }
+  .when .lbl { width: 60px; color: var(--ink-2); }
+  .when-chip { font-size: .72rem; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-color: var(--c); }
   .ci { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--bg); border-left: 3px solid var(--c); flex-wrap: wrap; }
 </style>

@@ -412,8 +412,9 @@ impl Planner {
         // On planifie pour l'heure à laquelle l'élément passera réellement
         let at = now + chrono::Duration::milliseconds((remaining * 1000.0) as i64);
         let mut guard = 0;
+        let mut skipped = 0;
         let mut items = vec![];
-        while items.is_empty() && guard < 12 {
+        while items.is_empty() && guard < 40 {
             guard += 1;
             let Some((clock, block_key)) = self.active_clock(s, at) else {
                 // Pas de grille : musique de la catégorie de secours, ou tout le catalogue
@@ -433,7 +434,19 @@ impl Planner {
             let idx = *cur % clock.items.len();
             *cur = idx + 1;
             let origin = format!("Horloge · {}", clock.name);
-            match &clock.items[idx] {
+            // Élément réservé à d'autres jours / heures : on passe au suivant
+            if !clock.items[idx].when.allows(at) {
+                skipped += 1;
+                if skipped >= clock.items.len() {
+                    // aucun élément autorisé maintenant : pas de blanc, rotation libre
+                    if let Some(it) = self.pick_category(&s.fallback_category, s, &origin) {
+                        items.push(it);
+                    }
+                    break;
+                }
+                continue;
+            }
+            match &clock.items[idx].item {
                 ClockItem::Category { category, count } => {
                     for _ in 0..(*count).max(1) {
                         if let Some(mut it) = self.pick_category_ex(category, s, &origin, &items) {
@@ -511,7 +524,7 @@ impl Planner {
         let recent_tracks: HashSet<i64> = recent_t.into_iter().collect();
 
         let sql = format!(
-            "SELECT {} FROM tracks WHERE enabled=1 AND missing=0 AND (?1='' OR lower(category)=lower(?1))
+            "SELECT {} FROM tracks WHERE enabled=1 AND missing=0 AND removed=0 AND (?1='' OR lower(category)=lower(?1))
              ORDER BY COALESCE(last_played,'') ASC LIMIT 400",
             library::TRACK_COLS
         );

@@ -44,7 +44,9 @@ jobs:
           name: ui-dist
           path: ui/dist
       - if: runner.os == 'Linux'
+        # greffons GStreamer : embarqués dans l'AppImage (son de la fenêtre)
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
+          gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pulseaudio gstreamer1.0-alsa
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
