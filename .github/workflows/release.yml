@@ -62,26 +62,13 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          sudo apt-get install -y rpm flatpak flatpak-builder
+          sudo apt-get install -y rpm
           cargo install cargo-deb cargo-generate-rpm --locked
           ./packaging/pack.sh deb rpm tar
           # AppImage : uniquement en x86_64 (linuxdeploy/GTK y est éprouvé).
           if [ "${{ matrix.target }}" = "x86_64-unknown-linux-gnu" ]; then
             ./packaging/pack.sh appimage
           fi
-
-      # L'environnement GNOME du Flatpak est volumineux et dépend du Flatpak
-      # du système : s'il échoue, les autres paquets sont tout de même publiés.
-      - name: Paquet Flatpak (Linux x86_64)
-        if: runner.os == 'Linux' && matrix.target == 'x86_64-unknown-linux-gnu'
-        continue-on-error: true
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
-          # flatpak-builder d'Ubuntu 22.04 trop ancien pour GNOME 49 : celui de Flathub
-          flatpak install --user -y --noninteractive flathub org.flatpak.Builder
-          ./packaging/pack.sh flatpak
 
       - name: Paquets (macOS)
         if: runner.os == 'macOS'
@@ -111,8 +98,43 @@ jobs:
             target/dist/*.msi
             target/dist/*.dmg
 
+  # Flatpak : dans le conteneur officiel de Flathub (GNOME 49 et
+  # flatpak-builder à jour). Facultatif : s'il échoue, la release est publiée
+  # avec les autres paquets.
+  flatpak:
+    needs: ui
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-49
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+      - name: Manifeste
+        run: |
+          cp packaging/flatpak/cargo-sources.json .
+          sed 's|^\( *\)path: __SOURCE_DIR__|\1path: .\n\1skip: [.git, .github, target, .flatpak-builder, flatpak_app, ui/node_modules]|' \
+            packaging/flatpak/org.ondaria.Ondaria.yml > org.ondaria.Ondaria.yml
+          grep -A1 "path: \.$" org.ondaria.Ondaria.yml
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: org.ondaria.Ondaria.yml
+          bundle: ondaria-${{ github.ref_name }}-linux-x86_64.flatpak
+          upload-artifact: false
+          cache: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ondaria-linux-flatpak
+          path: ondaria-*.flatpak
+
   publish:
-    needs: build
+    needs: [build, flatpak]
+    # publiée même si le Flatpak a échoué
+    if: always() && needs.build.result == 'success'
     runs-on: ubuntu-latest
     steps:
       # La note de version : notes/v1.2.3.md si elle existe, sinon la liste des changements
