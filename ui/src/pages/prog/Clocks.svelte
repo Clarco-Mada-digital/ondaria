@@ -201,6 +201,7 @@
               <div class="row right" style="gap:0">
                 {#if hasWhen(it.when)}<span class="chip when-chip" title="Cet élément ne passe que dans ces conditions">{whenText(it.when)}</span>{/if}
                 <button class="ghost icon" class:on={openWhen.has(i)} onclick={() => toggleWhen(i)} title="Plus de paramètres : jours, heures, période"><Icon name="settings" size={13} /></button>
+                <button class="ghost icon" onclick={() => { sel.items = [...sel.items.slice(0, i + 1), clone(it), ...sel.items.slice(i + 1)]; openWhen = new Set([i + 1]); dirty = true; }} title="Dupliquer cet élément (ex. le même jingle avec d'autres horaires)"><Icon name="copy" size={13} /></button>
                 <button class="ghost icon" disabled={i === 0} onclick={() => move(i, -1)}><Icon name="up" size={13} /></button>
                 <button class="ghost icon" disabled={i === sel.items.length - 1} onclick={() => move(i, 1)}><Icon name="down" size={13} /></button>
                 <button class="ghost icon danger" onclick={() => { sel.items = sel.items.filter((_, j) => j !== i); openWhen = new Set(); dirty = true; }}><Icon name="x" size={13} /></button>

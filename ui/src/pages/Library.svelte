@@ -160,6 +160,14 @@
     if (!r.items.length) return;
     await removeTracks(r.items);
   }
+  // Touche Suppr : supprimer la sélection (avec confirmation)
+  function onKey(e) {
+    if (e.key !== 'Delete' || !selected.size || detail || catEdit || newFolder || status === 'removed') return;
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName)) return;
+    e.preventDefault();
+    const list = items.filter((x) => selected.has(x.id));
+    if (status !== 'removed') removeTracks(list);
+  }
   async function bulkQueue(mode) {
     const list = items.filter((x) => selected.has(x.id));
     const ordered = mode === 'next' ? [...list].reverse() : list;
@@ -181,6 +189,8 @@
   }
   const sub = (tr) => [tr.artist, tr.album, tr.play_count ? `${tr.play_count}× · ${tr.last_played?.slice(5, 16).replace('T', ' ')}` : 'jamais diffusé', tr.analyzed && tr.loudness != null ? `${tr.loudness.toFixed(1)} LUFS` : ''].filter(Boolean).join(' · ');
 </script>
+
+<svelte:window onkeydown={onKey} />
 
 <div class="page lib">
   <div class="page-head">
@@ -292,7 +302,7 @@
         {#if status === 'removed'}
           <button class="small" onclick={() => restoreTracks(items.filter((x) => selected.has(x.id)))}><Icon name="refresh" size={13} /> Remettre dans la bibliothèque</button>
         {:else}
-          <button class="small danger" onclick={() => removeTracks(items.filter((x) => selected.has(x.id)))}><Icon name="trash" size={13} /> Supprimer</button>
+          <button class="small danger" onclick={() => removeTracks(items.filter((x) => selected.has(x.id)))}><Icon name="trash" size={13} /> Supprimer <span class="tiny muted">(Suppr)</span></button>
         {/if}
         <button class="ghost small right" onclick={() => (selected = new Set())}><Icon name="x" size={13} /> Annuler</button>
       </div>
