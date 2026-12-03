@@ -204,6 +204,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/streams/test", post(stream_test))
         .route("/devices", get(|| async { Json(json!(crate::audio::output::list_devices())) }))
         .route("/sorties", get(|| async { Json(json!(blocking(crate::audio::cue::devices).await)) }))
+        .route("/enregistrements", get(recordings))
+        .route("/enregistrements/fichier", get(recording_file))
+        .route("/rediffusion/source", post(replay_source))
         .route("/notifications", get(notices_list))
         .route("/notifications/lu", post(notices_read))
         .route("/attention", get(attention))
@@ -1851,6 +1854,58 @@ async fn config_import(State(app): S, me: Me, Json(req): Json<ImportReq>) -> R {
     }
     app.alert(format!("📦 Configuration importée par « {} »", me.name), false);
     Ok(Json(json!({ "ok": true, "missing": missing, "counts": counts })))
+}
+
+// ------------------------------------------------------------------ Enregistrements
+
+async fn recordings(State(app): S) -> R {
+    let a = app.clone();
+    let v = blocking(move || json!({ "dir": crate::recorder::logger_dir(&a), "days": crate::recorder::days(&a), "settings": a.settings().features.logger })).await;
+    Ok(Json(v))
+}
+
+/// Réécoute / téléchargement d'un enregistrement de l'antenne.
+async fn recording_file(State(app): S, Query(q): Query<FileQuery>) -> Result<Response, ApiErr> {
+    let p = std::path::PathBuf::from(&q.path);
+    if !crate::recorder::is_recording(&app, &p) {
+        return Err(ApiErr(StatusCode::FORBIDDEN, "ce fichier n'est pas un enregistrement d'Ondaria".into()));
+    }
+    let bytes = tokio::fs::read(&p).await.map_err(|_| ApiErr(StatusCode::NOT_FOUND, "enregistrement introuvable".into()))?;
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, "audio/mpeg")
+        .header(header::CONTENT_DISPOSITION, format!("inline; filename=\"{}\"", name.replace('"', "")))
+        .body(Body::from(bytes))
+        .unwrap())
+}
+
+#[derive(Deserialize)]
+struct ReplaySourceReq {
+    event_id: String,
+}
+
+/// Crée la source « Par date » qui rediffuse les enregistrements d'une automatisation.
+async fn replay_source(State(app): S, me: Me, Json(r): Json<ReplaySourceReq>) -> R {
+    need(&me, Role::Programmer)?;
+    let ev: Event = app.db.doc_get_typed(K_EVENTS, &r.event_id).ok_or_else(|| ApiErr(StatusCode::NOT_FOUND, "automatisation introuvable".into()))?;
+    let EventAction::Record { folder, .. } = &ev.action else {
+        return Err(ApiErr(StatusCode::BAD_REQUEST, "cette automatisation n'enregistre pas l'antenne".into()));
+    };
+    let dir = if folder.trim().is_empty() { crate::recorder::replay_dir(&app, &ev.name) } else { std::path::PathBuf::from(folder.trim()) };
+    std::fs::create_dir_all(&dir)?;
+    let id = new_id();
+    let src = Source {
+        id: id.clone(),
+        name: format!("Rediffusion · {}", ev.name),
+        origin: SourceOrigin::Folder,
+        folder: dir.to_string_lossy().to_string(),
+        mode: PickMode::Date,
+        kind: ItemKind::Show,
+        missing: MissingPolicy::Skip,
+        ..Default::default()
+    };
+    app.db.doc_put_typed(K_SOURCES, &id, &src, &author(&me))?;
+    Ok(Json(json!(src)))
 }
 
 // ------------------------------------------------------------------ Notifications

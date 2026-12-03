@@ -16,6 +16,7 @@ mod online;
 mod models;
 mod planner;
 mod power;
+mod recorder;
 mod remote;
 mod rules;
 mod server;
@@ -306,6 +307,7 @@ async fn start_station(
     app::spawn_stream_alerts(app.clone());
     remote::spawn(app.clone());
     update::spawn(app.clone());
+    recorder::spawn_logger(app.clone());
     app::resume(&app);
     tokio::spawn(planner::Planner::new(app.clone()).run());
 

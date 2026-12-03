@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
-  import { docs, get, act, duplicateDoc } from '../../lib/api.svelte.js';
+  import { docs, get, post, act, duplicateDoc } from '../../lib/api.svelte.js';
+  import { on } from '../../lib/features.svelte.js';
   import { DAYS, PALETTE, basename, clone } from '../../lib/util.js';
   import Icon from '../../components/Icon.svelte';
   import FilePicker from '../../components/FilePicker.svelte';
@@ -25,6 +26,7 @@
     { id: 'start_automation', label: 'Relancer l’automate' },
     { id: 'station_on', label: 'Mettre l’antenne en marche (ouverture)' },
     { id: 'station_off', label: 'Couper l’antenne (fermeture)' },
+    { id: 'record', label: 'Enregistrer l’antenne (pour rediffuser)', feature: 'replay' },
   ];
   const STARTS = [
     { id: 'hard', label: 'À l’heure pile', hint: 'fondu sur ce qui joue' },
@@ -58,6 +60,11 @@
     await load();
     select(c);
   }
+  async function replaySource() {
+    if (dirty) await save();
+    const src = await act(() => post('/rediffusion/source', { event_id: sel.id }), 'Source créée : choisissez quand la rediffuser dans une automatisation « Diffuser une source »');
+    if (src) location.hash = '#/programmation?t=sources';
+  }
   async function remove() {
     if (!confirm(`Supprimer « ${sel.name} » ? (restaurable depuis l'historique)`)) return;
     await act(() => docs.remove('events', sel.id));
@@ -71,6 +78,7 @@
     if (type === 'category') { a.category = cats[0]?.name || ''; a.count = 1; }
     if (type === 'clock') a.clock = clocks[0]?.id || '';
     if (type === 'station_off') a.shutdown = false;
+    if (type === 'record') { a.minutes = 60; a.folder = ''; }
     sel.action = a;
     dirty = true;
   }
@@ -94,6 +102,7 @@
     if (a.type === 'source') return '↳ ' + (sources.find((s) => s.id === a.source)?.name || 'source ?');
     if (a.type === 'file') return '↳ ' + basename(a.path);
     if (a.type === 'category') return `↳ ${a.count}× ${a.category}`;
+    if (a.type === 'record') return `↳ Enregistrer l’antenne · ${a.minutes} min`;
     if (a.type === 'station_off') return '↳ Couper l’antenne' + (a.shutdown ? ' · extinction de l’ordinateur' : '');
     return '↳ ' + ACTIONS.find((x) => x.id === a.type)?.label;
   };
@@ -168,7 +177,7 @@
 
       <div class="label">Quoi</div>
       <select value={sel.action.type} onchange={(e) => setAction(e.currentTarget.value)}>
-        {#each ACTIONS as a}<option value={a.id}>{a.label}</option>{/each}
+        {#each ACTIONS.filter((a) => !a.feature || on(a.feature) || sel.action.type === a.id) as a}<option value={a.id}>{a.label}</option>{/each}
       </select>
       {#if sel.action.type === 'station_off'}
         <small class="muted">L'antenne se coupe à l'heure dite. Pour un jingle de fermeture, programmez-le dans l'habillage ci-dessous.</small>
@@ -189,6 +198,11 @@
           <select class="grow" bind:value={sel.action.category} onchange={() => (dirty = true)}>{#each cats as c}<option value={c.name}>{c.name}</option>{/each}</select>
           <input type="number" min="1" max="50" bind:value={sel.action.count} style="width:80px" oninput={() => (dirty = true)} /> titre(s)
         </div>
+      {:else if sel.action.type === 'record'}
+        <label class="field"><span>Durée : {sel.action.minutes} min</span>
+          <input type="range" min="5" max="300" step="5" bind:value={sel.action.minutes} oninput={() => (dirty = true)} /></label>
+        <small class="muted">À l’heure dite, Ondaria enregistre ce qui passe à l’antenne : « {new Date().toISOString().slice(0, 10)} - {sel.name}.mp3 ». Une source « Par date » peut ensuite le rediffuser (avec un décalage d’un jour, par exemple).</small>
+        {#if sel.id}<button class="small" onclick={replaySource}><Icon name="plus" size={13} /> Créer la source de rediffusion</button>{/if}
       {:else if sel.action.type === 'clock'}
         <select bind:value={sel.action.clock} onchange={() => (dirty = true)}>{#each clocks as c}<option value={c.id}>{c.name}</option>{/each}</select>
       {/if}

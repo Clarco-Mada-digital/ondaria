@@ -18,6 +18,7 @@
   import Log from './pages/Log.svelte';
   import Studio from './pages/Studio.svelte';
   import CueAsk from './components/CueAsk.svelte';
+  import { loadFeatures } from './lib/features.svelte.js';
   import Notifications from './components/Notifications.svelte';
   import { notes, loadNotes, loadAttention, incoming, markRead, badgeCount, askSystemNotifications } from './lib/notify.svelte.js';
   import { hooks, closeToast } from './lib/api.svelte.js';
@@ -119,6 +120,7 @@
       }
       connectLive();
       ready = true;
+      loadFeatures();
       loadUpdate();
       setInterval(loadUpdate, 3600 * 1000);
       // Notifications : historique, urgences, et « à vérifier » recalculé chaque minute

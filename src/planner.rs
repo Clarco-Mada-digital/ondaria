@@ -265,6 +265,12 @@ impl Planner {
                 }
                 return;
             }
+            EventAction::Record { minutes, folder } => {
+                if let Err(e) = crate::recorder::record(&self.app, &ev.name, *minutes, folder) {
+                    self.app.alert(format!("⚠️ « {} » : enregistrement impossible : {e:#}", ev.name), s.alerts.on_missing_show);
+                }
+                return;
+            }
             EventAction::StationOff { shutdown } => {
                 // Jingle de fermeture : la coupure attend sa fin.
                 if !ev.outro.is_empty() {
@@ -758,6 +764,7 @@ pub fn forecast(app: &App, days: u32) -> Vec<ForecastEntry> {
                     EventAction::StopAutomation => (true, "arrêt de l'automate".into(), vec![]),
                     EventAction::StartAutomation => (true, "reprise de l'automate".into(), vec![]),
                     EventAction::StationOn => (true, "ouverture de l'antenne".into(), vec![]),
+                    EventAction::Record { minutes, .. } => (true, format!("enregistrement de l'antenne ({minutes} min)"), vec![]),
                     EventAction::StationOff { shutdown } => (
                         true,
                         if *shutdown {

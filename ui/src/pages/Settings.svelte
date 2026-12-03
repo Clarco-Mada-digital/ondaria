@@ -5,6 +5,7 @@
   import Icon from '../components/Icon.svelte';
   import FilePicker from '../components/FilePicker.svelte';
   import Updates from '../components/Updates.svelte';
+  import FeaturesPanel from '../components/FeaturesPanel.svelte';
   import { ACTIONS, keyOf, comboOf } from '../lib/shortcuts.svelte.js';
 
   const fromHash = () => new URLSearchParams(location.hash.split('?')[1] || '').get('t');
@@ -59,6 +60,7 @@
     { id: 'automate', label: 'Automate', icon: 'shuffle', admin: true },
     { id: 'alertes', label: 'Alertes', icon: 'warn', admin: true },
     { id: 'historique', label: 'Historique & sauvegardes', icon: 'history' },
+    { id: 'fonctions', label: 'Fonctions', icon: 'sparkle' },
     { id: 'majs', label: 'Mises à jour', icon: 'download' },
   ];
 
@@ -202,6 +204,8 @@
         </tbody>
       </table>
     </div>
+  {:else if tab === 'fonctions'}
+    <FeaturesPanel />
   {:else if tab === 'majs'}
     <Updates />
   {:else if tab === 'historique'}

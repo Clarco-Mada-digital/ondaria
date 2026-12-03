@@ -63,6 +63,8 @@ pub struct Settings {
     pub mic: MicSettings,
     pub server: ServerSettings,
     pub updates: UpdateSettings,
+    /// Fonctions optionnelles : toutes désactivées tant qu'on ne les active pas.
+    pub features: Features,
     /// Apparence : stockée ici pour suivre l'utilisateur sur tous ses appareils.
     pub appearance: serde_json::Value,
 }
@@ -99,6 +101,7 @@ impl Default for Settings {
             mic: MicSettings::default(),
             server: ServerSettings::default(),
             updates: UpdateSettings::default(),
+            features: Features::default(),
             appearance: serde_json::json!({}),
         }
     }
@@ -206,6 +209,34 @@ pub struct MicSettings {
 impl Default for MicSettings {
     fn default() -> Self {
         Self { device: None, gain_db: 0.0, duck_db: -15.0, fade_s: 0.4 }
+    }
+}
+
+/// Fonctions optionnelles. Rien n'est actif par défaut : chacun choisit
+/// ce qu'il veut dans Réglages → Fonctions.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Features {
+    pub logger: LoggerFeature,
+    /// Action d'automatisation « Enregistrer l'antenne » (pour rediffuser).
+    pub replay: bool,
+}
+
+/// Enregistreur d'antenne : un fichier MP3 par heure, gardé N jours.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct LoggerFeature {
+    pub enabled: bool,
+    pub keep_days: u32,
+    /// kb/s (64 = environ 28 Mo par heure)
+    pub bitrate: u32,
+    /// Dossier (vide = dans les données d'Ondaria)
+    pub folder: String,
+}
+
+impl Default for LoggerFeature {
+    fn default() -> Self {
+        Self { enabled: false, keep_days: 31, bitrate: 64, folder: String::new() }
     }
 }
 
@@ -637,6 +668,18 @@ pub enum EventAction {
         #[serde(default)]
         shutdown: bool,
     },
+    /// Enregistre l'antenne pendant N minutes (« AAAA-MM-JJ - Nom.mp3 »), pour la rediffuser.
+    Record {
+        #[serde(default = "sixty")]
+        minutes: u32,
+        /// Dossier (vide = « rediffusions/Nom » dans les données)
+        #[serde(default)]
+        folder: String,
+    },
+}
+
+fn sixty() -> u32 {
+    60
 }
 
 // ------------------------------------------------------------------ Publicité
