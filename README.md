@@ -49,6 +49,24 @@ Ondaria fait tourner votre radio toute seule, jour et nuit : grille hebdomadaire
 - **Widget « titre en cours »** pour votre site : `/public/nowplaying.json`.
 - **Sauvegarde quotidienne automatique** et export complet en un fichier.
 
+## Fonctions optionnelles
+
+Rien de ce qui suit n'est actif d'office : chaque fonction s'active et se règle dans **Réglages → Fonctions**.
+
+- **Enregistreur d'antenne** : un MP3 par heure, gardé N jours, réécoute et téléchargement dans le Journal.
+- **Rediffusion des directs** : action « Enregistrer l'antenne », puis source « Par date » créée en un clic.
+- **Relais d'un direct extérieur** : journal national, messe, match… depuis l'adresse d'un flux ; reprise de la programmation si le flux tombe.
+- **Messages des auditeurs** : formulaire public (lien + QR code) pour communiqués, annonces, dédicaces, avis de décès ; validation, lecture par l'animateur ou voix de synthèse programmée ; tarif par passage.
+- **Bulletin météo automatique** : prévisions Open-Meteo lues par la voix de synthèse chaque matin.
+- **Pilotage par Telegram** : /etat, /verifier, /suivant, /pause, /annonce…
+- **Interventions préparées (voice tracking)** et **conducteur d'émission** guidé pendant le direct.
+- **Horloge de studio** plein écran avec voyant « À L'ANTENNE ».
+- **Tableau de bord** (écoute, titres, pubs, recettes, incidents) et **facturation** des annonceurs avec attestation de diffusion.
+- **Surveillance de la batterie** (coupure de courant) et **sauvegarde** vers une clé USB ou un dossier synchronisé.
+- **Podcasts automatiques** (flux RSS) et **page publique** de la radio.
+- **RDS** : titre en cours sur les autoradios (TCP, UDP, HTTP ou fichier).
+- **Retranscription** des émissions (Whisper, hors ligne) et recherche par mot-clé.
+
 ## Comment ça marche
 
 Ondaria est **une application de bureau** : on la lance, une fenêtre s'ouvre. Elle est faite de deux parties :
