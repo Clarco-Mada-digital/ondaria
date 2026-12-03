@@ -26,6 +26,28 @@ pub struct MessagesFeature {
     pub price: u32,
     pub currency: String,
     pub max_length: u32,
+    /// Paiement mobile (Orange Money, MVola…) proposé quand il y a un tarif ;
+    /// aucun par défaut : la radio ajoute les siens.
+    pub payments: Vec<PayMethod>,
+    /// L'auditeur doit indiquer un paiement pour envoyer (sinon il peut payer à la radio)
+    pub pay_required: bool,
+}
+
+/// Un moyen de paiement par transfert mobile : l'auditeur envoie le montant au
+/// numéro de la radio, puis recopie le code de transaction reçu par SMS. La radio
+/// vérifie sur son propre téléphone et marque le message payé.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct PayMethod {
+    pub enabled: bool,
+    /// « Orange Money », « MVola », « Airtel Money »…
+    pub name: String,
+    /// Numéro de la radio qui reçoit
+    pub number: String,
+    /// Nom du titulaire affiché à l'auditeur (pour qu'il vérifie avant d'envoyer)
+    pub holder: String,
+    /// Code à composer pour ouvrir le menu (ex. #144#), facultatif
+    pub ussd: String,
 }
 
 impl Default for MessagesFeature {
@@ -38,6 +60,8 @@ impl Default for MessagesFeature {
             price: 0,
             currency: "Ar".into(),
             max_length: 1000,
+            payments: vec![],
+            pay_required: false,
         }
     }
 }
@@ -65,6 +89,10 @@ pub struct Message {
     pub mode: String,
     pub creation_id: String,
     pub event_id: String,
+    /// Paiement annoncé par l'auditeur (à vérifier par la radio)
+    pub pay_method: String,
+    pub pay_from: String,
+    pub pay_ref: String,
 }
 
 pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS messages (
@@ -155,6 +183,9 @@ pub struct Submission {
     pub passes: u32,
     /// Piège à robots : un humain ne remplit jamais ce champ caché
     pub site: String,
+    pub pay_method: String,
+    pub pay_from: String,
+    pub pay_ref: String,
 }
 
 /// Nouveau message depuis le formulaire public.
@@ -171,6 +202,17 @@ pub fn submit(app: &App, s: Submission, ip: &str) -> Result<i64> {
     let kind = if f.kinds.contains(&s.kind) { s.kind } else { f.kinds.first().cloned().unwrap_or_default() };
     let wanted = if chrono::NaiveDate::parse_from_str(s.wanted.trim(), "%Y-%m-%d").is_ok() { s.wanted.trim().to_string() } else { String::new() };
     let passes = s.passes.clamp(1, 30);
+    // Paiement mobile annoncé (seulement vers un moyen activé par la radio)
+    let methods: Vec<&PayMethod> = f.payments.iter().filter(|p| p.enabled && !p.name.trim().is_empty()).collect();
+    let pay_method = if f.price > 0 { methods.iter().find(|p| p.name == s.pay_method).map(|p| p.name.clone()).unwrap_or_default() } else { String::new() };
+    let pay_ref: String = if pay_method.is_empty() { String::new() } else { clean(&s.pay_ref, 40).chars().filter(|c| c.is_alphanumeric() || "-_./:".contains(*c)).collect() };
+    let pay_from = if pay_method.is_empty() { String::new() } else { clean(&s.pay_from, 30) };
+    if !pay_method.is_empty() {
+        anyhow::ensure!(pay_ref.len() >= 4, "recopiez le code de la transaction reçu par SMS");
+    }
+    if f.price > 0 && f.pay_required && !methods.is_empty() {
+        anyhow::ensure!(!pay_method.is_empty(), "choisissez un moyen de paiement");
+    }
     let m = Message {
         at: crate::db::now_str(),
         kind: kind.clone(),
@@ -181,10 +223,14 @@ pub fn submit(app: &App, s: Submission, ip: &str) -> Result<i64> {
         passes,
         status: "nouveau".into(),
         price: f.price * passes,
+        pay_method: pay_method.clone(),
+        pay_from,
+        pay_ref: pay_ref.clone(),
         ..Default::default()
     };
     let id = save(app, &m)?;
-    app.alert(format!("📨 Nouveau message d'auditeur à valider : {kind} de {name}"), false);
+    let pay = if pay_method.is_empty() { String::new() } else { format!(" — paiement annoncé : {} {} par {pay_method}, réf. {pay_ref} (à vérifier)", m.price, f.currency) };
+    app.alert(format!("📨 Nouveau message d'auditeur à valider : {kind} de {name}{pay}"), false);
     Ok(id)
 }
 

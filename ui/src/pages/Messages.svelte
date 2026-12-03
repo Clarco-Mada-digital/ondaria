@@ -105,6 +105,13 @@
             <span class="chip" class:ok={m.paid}>{m.price} {f.currency || ''}</span>
             <label class="check tiny"><input type="checkbox" checked={m.paid} onchange={(e) => update(m, { paid: e.currentTarget.checked }, e.currentTarget.checked ? 'Marqué payé' : 'Marqué non payé')} /> payé</label>
           {/if}
+          {#if m.pay_method}
+            <span class="chip" class:warn={!m.paid} class:ok={m.paid} title="Comparez avec le SMS reçu sur le téléphone de la radio avant de cocher « payé »">
+              {m.paid ? '✓' : '⏳'} {m.pay_method}{m.pay_from ? ` · ${m.pay_from}` : ''} · réf. <b class="num" style="user-select:all">{m.pay_ref}</b>
+            </span>
+          {:else if m.price && !m.paid}
+            <span class="tiny muted">paiement à la radio</span>
+          {/if}
           {#if tab === 'lire'}<span class="muted">lu {m.read_count}/{m.passes}</span>{/if}
         </div>
         <div class="row wrap">

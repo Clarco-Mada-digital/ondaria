@@ -256,6 +256,30 @@
               <label class="field"><span>Monnaie</span><input bind:value={draft.messages.currency} onchange={() => saveSub('messages')} /></label>
               <label class="field"><span>Longueur maximale : {draft.messages.max_length} caractères</span><input type="range" min="200" max="3000" step="100" bind:value={draft.messages.max_length} onchange={() => saveSub('messages')} /></label>
             </div>
+            {#if +draft.messages.price > 0}
+              <div class="field"><span>Paiement mobile <small>(facultatif : sans moyen ajouté, l’auditeur paie directement à la radio)</small></span>
+                <small class="muted">L’auditeur envoie le montant à votre numéro, puis recopie le code de transaction reçu par SMS. Vous le comparez avec le SMS reçu sur votre téléphone avant de cocher « payé » dans Messages.</small>
+                {#each draft.messages.payments || [] as pm, i}
+                  <div class="row wrap" style="gap:6px;align-items:flex-end">
+                    <label class="check" title="Proposé aux auditeurs"><input type="checkbox" bind:checked={pm.enabled} onchange={() => saveSub('messages')} /></label>
+                    <label class="field" style="flex:1 1 120px"><span>Nom</span><input bind:value={pm.name} onchange={() => saveSub('messages')} /></label>
+                    <label class="field" style="flex:1 1 130px"><span>Votre numéro</span><input bind:value={pm.number} inputmode="tel" placeholder="032 00 000 00" onchange={() => saveSub('messages')} /></label>
+                    <label class="field" style="flex:1 1 140px"><span>Au nom de</span><input bind:value={pm.holder} placeholder="Nom du compte" onchange={() => saveSub('messages')} /></label>
+                    <label class="field" style="flex:0 1 90px"><span>Code</span><input bind:value={pm.ussd} placeholder="#144#" onchange={() => saveSub('messages')} /></label>
+                    <button class="ghost icon danger" title="Retirer" onclick={() => { draft.messages.payments = draft.messages.payments.filter((_, k) => k !== i); saveSub('messages'); }}><Icon name="x" size={13} /></button>
+                  </div>
+                {/each}
+                <div class="row wrap" style="gap:6px">
+                  {#each [['Orange Money', '#144#'], ['MVola', '#111#'], ['Airtel Money', '*436#'], ['Autre', '']] as [n, u]}
+                    <button class="small" onclick={() => { draft.messages.payments = [...(draft.messages.payments || []), { enabled: true, name: n === 'Autre' ? '' : n, number: '', holder: '', ussd: u }]; }}><Icon name="plus" size={12} /> {n}</button>
+                  {/each}
+                </div>
+                {#if (draft.messages.payments || []).some((p) => p.enabled)}
+                  <label class="check"><input type="checkbox" bind:checked={draft.messages.pay_required} onchange={() => saveSub('messages')} /> Paiement obligatoire pour envoyer <small class="muted">(sinon l’auditeur peut choisir « Payer à la radio »)</small></label>
+                {/if}
+                <small class="muted">Les codes indiqués sont ceux de Madagascar : vérifiez-les pour votre pays et votre opérateur.</small>
+              </div>
+            {/if}
             <small class="muted">Les messages contiennent des noms et des numéros : ils restent sur cet ordinateur et ne partent pas dans l’export de configuration. Anti-abus : 5 envois par heure et par appareil.</small>
           </div>
         {/if}

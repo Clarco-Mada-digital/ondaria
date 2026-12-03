@@ -1998,7 +1998,7 @@ async fn messages_form(State(app): S) -> Response {
     let f = s.features.messages;
     let open = f.enabled && f.open;
     let price = if f.price > 0 {
-        format!("<div class=\"price\">💳 <span>Tarif : <b>{} {}</b> par passage, à régler auprès de la radio.</span></div>", f.price, html_escape(&f.currency))
+        format!("<div class=\"price\" id=\"price\">💳 <span>Tarif : <b>{} {}</b> par passage · total <b id=\"total\"></b>, à régler auprès de la radio.</span></div>", f.price, html_escape(&f.currency))
     } else {
         String::new()
     };
@@ -2019,6 +2019,7 @@ async fn messages_form(State(app): S) -> Response {
     <label class="f"><span>Votre nom</span><input name="name" required maxlength="80" autocomplete="name" placeholder="Prénom et nom"></label>
     <label class="f"><span>Téléphone</span><input name="contact" maxlength="80" inputmode="tel" autocomplete="tel" placeholder="Pour vous joindre si besoin"></label>
   </div>
+  <div id="pay"></div>
   <input name="site" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
   <button class="send" type="submit"><span class="spin"></span>Envoyer à la radio</button>
   <p class="msg" id="m" role="status"></p>
@@ -2030,7 +2031,14 @@ async fn messages_form(State(app): S) -> Response {
         String::new()
     };
     // configuration pour le script de la page (JSON sûr dans une balise <script>)
-    let cfg = json!({ "open": open, "kinds": f.kinds, "max": f.max_length }).to_string().replace('<', "\\u003c");
+    let pays: Vec<Value> = if f.price > 0 {
+        f.payments.iter().filter(|p| p.enabled && !p.name.trim().is_empty() && !p.number.trim().is_empty()).map(|p| json!({ "name": p.name, "number": p.number, "holder": p.holder, "ussd": p.ussd })).collect()
+    } else {
+        vec![]
+    };
+    let cfg = json!({ "open": open, "kinds": f.kinds, "max": f.max_length, "price": f.price, "currency": f.currency, "payments": pays, "payRequired": f.pay_required })
+        .to_string()
+        .replace('<', "\\u003c");
     let page = include_str!("web/communiquer.html")
         .replace("{{STATION}}", &html_escape(&s.station_name))
         .replace("{{WELCOME}}", &html_escape(if open { &f.welcome } else { "" }))

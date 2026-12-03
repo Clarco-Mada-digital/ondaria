@@ -73,6 +73,22 @@ input:focus,textarea:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0
 .ghost{background:transparent;border:1.5px solid var(--line);color:var(--ink);padding:12px 18px;border-radius:14px;font:inherit;font-weight:600;cursor:pointer}
 .closed{text-align:center;padding:30px 10px}
 .closed div{font-size:2.6rem;margin-bottom:10px}
+.total{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:14px 16px;border-radius:16px;background:linear-gradient(100deg,color-mix(in srgb,var(--accent) 16%,transparent),color-mix(in srgb,var(--accent2) 10%,transparent));margin-bottom:12px}
+.total b{font-size:1.4rem;color:var(--accent)}.total small{color:var(--ink2)}
+.pays{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px;margin-bottom:12px}
+.pay span{display:flex;align-items:center;gap:10px;padding:14px 12px;border-radius:16px;border:1.5px solid var(--line);background:var(--bg2);font-weight:700;font-size:.9rem;transition:.18s;cursor:pointer}
+.pay i{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;font-style:normal;font-size:1rem;color:#fff;flex:none;background:var(--c,#777)}
+.pay input{position:absolute;opacity:0;pointer-events:none}.pay{position:relative}
+.pay input:checked+span{border-color:var(--c,var(--accent));box-shadow:0 0 0 4px color-mix(in srgb,var(--c,var(--accent)) 18%,transparent)}
+.pay input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
+.howto{list-style:none;counter-reset:s;padding:16px;margin:0 0 14px;border-radius:16px;border:1px solid var(--line);background:var(--bg2)}
+.howto li{counter-increment:s;position:relative;padding:0 0 12px 36px;line-height:1.5;font-size:.92rem}
+.howto li:last-child{padding-bottom:0}
+.howto li::before{content:counter(s);position:absolute;left:0;top:0;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:.75rem;font-weight:800;background:var(--c,var(--accent));color:#fff}
+.howto .num{white-space:nowrap;font-size:1.1rem;letter-spacing:.04em;font-variant-numeric:tabular-nums}
+.chipbtn{display:inline-flex;align-items:center;gap:6px;margin-left:6px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--ink);font:inherit;font-size:.78rem;font-weight:700;cursor:pointer;text-decoration:none;vertical-align:middle}
+.chipbtn.call{background:var(--c,var(--accent));border-color:transparent;color:#fff}
+.howto small{color:var(--ink2)}
 footer{text-align:center;color:var(--ink2);font-size:.75rem;margin-top:26px;opacity:.7}
 </style>
 </head>
@@ -121,15 +137,63 @@ footer{text-align:center;color:var(--ink2);font-size:.75rem;margin-top:26px;opac
   var p=f.elements.passes;
   document.getElementById('minus').onclick=function(){p.value=Math.max(1,(+p.value||1)-1);};
   document.getElementById('plus').onclick=function(){p.value=Math.min(30,(+p.value||1)+1);};
-  var initial=card.innerHTML;
+  // ---- Paiement mobile (si la radio a un tarif et des moyens de paiement)
+  var fmt=function(n){return Number(n).toLocaleString('fr-FR')+' '+cfg.currency;};
+  function el(tag,attrs,kids){var e=document.createElement(tag);for(var k in attrs||{}){if(k==='text')e.textContent=attrs[k];else e.setAttribute(k,attrs[k]);}(kids||[]).forEach(function(c){e.appendChild(typeof c==='string'?document.createTextNode(c):c);});return e;}
+  function brand(n){n=n.toLowerCase();if(n.indexOf('orange')>=0)return['#ff7900','O'];if(n.indexOf('mvola')>=0||n.indexOf('telma')>=0)return['#00a04a','M'];if(n.indexOf('airtel')>=0)return['#e40000','A'];if(n.indexOf('wave')>=0)return['#1dc8ff','W'];return['#7a6cf0',n.charAt(0).toUpperCase()||'€'];}
+  var payBox=document.getElementById('pay'),totalEl=document.getElementById('total');
+  function total(){return cfg.price*(Math.min(30,Math.max(1,+p.value||1)));}
+  var info=null,totalBig=null;
+  function refresh(){if(totalEl)totalEl.textContent=fmt(total());if(totalBig){totalBig.b.textContent=fmt(total());totalBig.s.textContent=(+p.value||1)+' passage(s) × '+fmt(cfg.price);}if(info)info();}
+  if(cfg.price>0&&cfg.payments.length){
+    var pr=document.getElementById('price');if(pr)pr.style.display='none';
+    var tb=el('b'),ts=el('small');totalBig={b:tb,s:ts};
+    payBox.appendChild(el('div',{class:'step'},[el('b',{text:'4'}),' Paiement']));
+    payBox.appendChild(el('div',{class:'total'},[el('span',{},['Total à payer',el('br'),ts]),tb]));
+    var grid=el('div',{class:'pays',role:'radiogroup'});payBox.appendChild(grid);
+    var how=el('div');payBox.appendChild(how);
+    var opts=cfg.payments.slice();if(!cfg.payRequired)opts.push({name:'',label:'Payer à la radio'});
+    opts.forEach(function(m,i){
+      var b=m.name?brand(m.name):['#8a7a62','🏠'];
+      var inp=el('input',{type:'radio',name:'pay_method',value:m.name});if(i===0)inp.checked=true;
+      var lab=el('label',{class:'pay',style:'--c:'+b[0]},[inp,el('span',{},[el('i',{text:b[1]}),m.name||m.label])]);
+      inp.addEventListener('change',function(){show(m);});grid.appendChild(lab);
+    });
+    function show(m){
+      how.innerHTML='';info=null;
+      if(!m.name){how.appendChild(el('p',{class:'privacy',style:'text-align:left;margin:0 0 14px'},['Vous réglerez directement auprès de la radio. Le message sera diffusé après paiement.']));return;}
+      var c=brand(m.name)[0];how.style.setProperty('--c',c);
+      var amount=el('b'),ol=el('ol',{class:'howto'});
+      if(m.ussd){ol.appendChild(el('li',{},['Ouvrez ',el('b',{text:m.name}),' : ',el('a',{class:'chipbtn call',href:'tel:'+encodeURIComponent(m.ussd),text:'📞 '+m.ussd}),el('br'),el('small',{text:'puis choisissez « Transfert d’argent ».'})]));}
+      var copy=el('button',{type:'button',class:'chipbtn',text:'Copier'});
+      copy.onclick=function(){var t=m.number.replace(/\s/g,'');(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(function(){copy.textContent='✓ Copié';},function(){copy.textContent=t;});setTimeout(function(){copy.textContent='Copier';},2000);};
+      var li=el('li',{},['Envoyez ',amount,' au ',el('b',{class:'num',text:m.number}),copy]);
+      if(m.holder){li.appendChild(el('br'));li.appendChild(el('small',{text:'Au nom de « '+m.holder+' » : vérifiez ce nom avant de valider.'}));}
+      ol.appendChild(li);
+      ol.appendChild(el('li',{},['Recopiez ci-dessous le ',el('b',{text:'code de la transaction'}),' reçu par SMS.']));
+      how.appendChild(ol);
+      var row=el('div',{class:'row'});
+      row.appendChild(el('label',{class:'f'},[el('span',{text:'Numéro qui a payé'}),el('input',{name:'pay_from',inputmode:'tel',maxlength:'30',placeholder:'03X XX XXX XX',autocomplete:'tel'})]));
+      row.appendChild(el('label',{class:'f'},[el('span',{text:'Code de la transaction'}),el('input',{name:'pay_ref',required:'',maxlength:'40',placeholder:'Ex. : MP240612.1530.A12345',autocapitalize:'characters',spellcheck:'false'})]));
+      how.appendChild(row);
+      info=function(){amount.textContent=fmt(total());};info();
+    }
+    show(opts[0]);
+  }
+  p.addEventListener('input',refresh);
+  document.getElementById('minus').addEventListener('click',refresh);document.getElementById('plus').addEventListener('click',refresh);
+  refresh();
   f.onsubmit=async function(e){
     e.preventDefault();var b=f.querySelector('.send'),m=document.getElementById('m');b.disabled=true;m.textContent='';m.className='msg';
     var data=Object.fromEntries(new FormData(f));data.passes=+data.passes||1;
+    if(!data.text||data.text.trim().length<5){m.textContent='Écrivez votre message.';m.className='msg err';b.disabled=false;f.elements.text.focus();return;}
+    if(!data.name||!data.name.trim()){m.textContent='Indiquez votre nom.';m.className='msg err';b.disabled=false;f.elements.name.focus();return;}
+    if(data.pay_method&&(!data.pay_ref||data.pay_ref.trim().length<4)){m.textContent='Recopiez le code de la transaction reçu par SMS.';m.className='msg err';b.disabled=false;f.elements.pay_ref.focus();return;}
     try{
       var r=await fetch('/public/communique',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
       var j=await r.json().catch(function(){return{};});
       if(r.ok){
-        card.innerHTML='<div class="done"><div class="check"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><h2>Merci, c’est envoyé !</h2><p>Votre message est bien arrivé à la radio.<br>Il sera lu à l’antenne après validation.</p><button class="ghost" id="again">Envoyer un autre message</button></div>';
+        card.innerHTML='<div class="done"><div class="check"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><h2>Merci, c’est envoyé !</h2><p>Votre message est bien arrivé à la radio.<br>'+(data.pay_method?'La radio vérifie votre paiement, puis le message sera lu à l’antenne.':'Il sera lu à l’antenne après validation.')+'</p><button class="ghost" id="again">Envoyer un autre message</button></div>';
         document.getElementById('again').onclick=function(){location.reload();};
         window.scrollTo({top:0,behavior:'smooth'});
       }else{m.textContent=j.error||'Envoi impossible, réessayez.';m.className='msg err';b.disabled=false;}
