@@ -223,6 +223,8 @@ pub struct Features {
     pub telegram: TelegramFeature,
     pub weather: crate::weather::WeatherFeature,
     pub messages: crate::messages::MessagesFeature,
+    /// Action d'automatisation « Relayer un direct extérieur ».
+    pub relay: bool,
     /// Horloge de studio plein écran (second écran, tablette).
     pub studio_clock: bool,
 }
@@ -685,6 +687,12 @@ pub enum EventAction {
         shutdown: bool,
     },
     /// Enregistre l'antenne pendant N minutes (« AAAA-MM-JJ - Nom.mp3 »), pour la rediffuser.
+    /// Relaie un direct extérieur (flux Internet) pendant N minutes.
+    Relay {
+        url: String,
+        #[serde(default = "sixty")]
+        minutes: u32,
+    },
     Record {
         #[serde(default = "sixty")]
         minutes: u32,

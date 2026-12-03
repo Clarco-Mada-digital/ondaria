@@ -17,6 +17,7 @@
       title: 'Antenne et archives',
       items: [
         { key: 'logger', icon: 'mic', title: 'Enregistreur d’antenne', desc: 'Tout ce qui passe à l’antenne est enregistré, un fichier MP3 par heure, gardé le nombre de jours choisi. Preuve de diffusion pour les annonceurs, réécoute, réclamations.', where: 'Journal → Enregistrements' },
+        { key: 'relay', icon: 'stream', title: 'Relais d’un direct extérieur', desc: 'Nouvelle action « Relayer un direct » dans les automatisations : un journal national, une messe, un match… diffusé depuis l’adresse de son flux Internet, pendant la durée choisie. Si le flux tombe, la programmation reprend.', where: 'Programmation → Automatisations' },
         { key: 'replay', icon: 'history', title: 'Rediffusion des directs', desc: 'Nouvelle action « Enregistrer l’antenne » dans les automatisations : le direct est enregistré avec sa date, puis une source « Par date » le rediffuse quand vous voulez.', where: 'Programmation → Automatisations' },
       ],
     },

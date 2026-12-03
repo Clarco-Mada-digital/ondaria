@@ -265,6 +265,28 @@ impl Planner {
                 }
                 return;
             }
+            EventAction::Relay { url, minutes } => {
+                // Un flux Internet joué comme une émission ; s'il tombe, la programmation reprend.
+                let secs = (*minutes).max(1) as f64 * 60.0;
+                items.push(QueueItem {
+                    uid: next_uid(),
+                    track_id: None,
+                    path: url.trim().to_string(),
+                    title: ev.name.clone(),
+                    artist: "Relais en direct".into(),
+                    kind: ItemKind::Show,
+                    duration: secs,
+                    cue_in: 0.0,
+                    cue_out: secs,
+                    mix_point: 0.0,
+                    gain_db: 0.0,
+                    origin: origin.clone(),
+                    campaign_id: None,
+                    color: ev.color.clone(),
+                    no_crossfade: true,
+                    eta: 0,
+                });
+            }
             EventAction::Record { minutes, folder } => {
                 if let Err(e) = crate::recorder::record(&self.app, &ev.name, *minutes, folder) {
                     self.app.alert(format!("⚠️ « {} » : enregistrement impossible : {e:#}", ev.name), s.alerts.on_missing_show);
@@ -765,6 +787,11 @@ pub fn forecast(app: &App, days: u32) -> Vec<ForecastEntry> {
                     EventAction::StartAutomation => (true, "reprise de l'automate".into(), vec![]),
                     EventAction::StationOn => (true, "ouverture de l'antenne".into(), vec![]),
                     EventAction::Record { minutes, .. } => (true, format!("enregistrement de l'antenne ({minutes} min)"), vec![]),
+                    EventAction::Relay { url, minutes } => (
+                        url.starts_with("http://") || url.starts_with("https://"),
+                        if url.starts_with("http") { format!("relais du direct ({minutes} min)") } else { "adresse du flux à relayer manquante".into() },
+                        vec![],
+                    ),
                     EventAction::StationOff { shutdown } => (
                         true,
                         if *shutdown {

@@ -27,6 +27,7 @@
     { id: 'station_on', label: 'Mettre l’antenne en marche (ouverture)' },
     { id: 'station_off', label: 'Couper l’antenne (fermeture)' },
     { id: 'record', label: 'Enregistrer l’antenne (pour rediffuser)', feature: 'replay' },
+    { id: 'relay', label: 'Relayer un direct extérieur (flux Internet)', feature: 'relay' },
   ];
   const STARTS = [
     { id: 'hard', label: 'À l’heure pile', hint: 'fondu sur ce qui joue' },
@@ -79,6 +80,7 @@
     if (type === 'clock') a.clock = clocks[0]?.id || '';
     if (type === 'station_off') a.shutdown = false;
     if (type === 'record') { a.minutes = 60; a.folder = ''; }
+    if (type === 'relay') { a.url = ''; a.minutes = 30; }
     sel.action = a;
     dirty = true;
   }
@@ -102,6 +104,7 @@
     if (a.type === 'source') return '↳ ' + (sources.find((s) => s.id === a.source)?.name || 'source ?');
     if (a.type === 'file') return '↳ ' + basename(a.path);
     if (a.type === 'category') return `↳ ${a.count}× ${a.category}`;
+    if (a.type === 'relay') return `↳ Relais · ${a.minutes} min`;
     if (a.type === 'record') return `↳ Enregistrer l’antenne · ${a.minutes} min`;
     if (a.type === 'station_off') return '↳ Couper l’antenne' + (a.shutdown ? ' · extinction de l’ordinateur' : '');
     return '↳ ' + ACTIONS.find((x) => x.id === a.type)?.label;
@@ -198,6 +201,12 @@
           <select class="grow" bind:value={sel.action.category} onchange={() => (dirty = true)}>{#each cats as c}<option value={c.name}>{c.name}</option>{/each}</select>
           <input type="number" min="1" max="50" bind:value={sel.action.count} style="width:80px" oninput={() => (dirty = true)} /> titre(s)
         </div>
+      {:else if sel.action.type === 'relay'}
+        <label class="field"><span>Adresse du flux à relayer</span>
+          <input class="mono small" bind:value={sel.action.url} oninput={() => (dirty = true)} placeholder="https://… (adresse MP3, AAC ou Ogg du direct)" /></label>
+        <label class="field"><span>Durée : {sel.action.minutes} min</span>
+          <input type="range" min="5" max="240" step="5" bind:value={sel.action.minutes} oninput={() => (dirty = true)} /></label>
+        <small class="muted">Le direct passe à l’antenne comme une émission. Si le flux tombe, Ondaria se reconnecte plusieurs fois, puis reprend la programmation : pas de blanc qui dure.</small>
       {:else if sel.action.type === 'record'}
         <label class="field"><span>Durée : {sel.action.minutes} min</span>
           <input type="range" min="5" max="300" step="5" bind:value={sel.action.minutes} oninput={() => (dirty = true)} /></label>

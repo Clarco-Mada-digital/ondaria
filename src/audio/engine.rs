@@ -3,12 +3,11 @@
 //! d'exécution, cadencé par l'horloge système : il fonctionne avec ou sans
 //! carte son, avec ou sans connexion Internet.
 
-use super::decoder::Decoder;
+use super::decoder::AnyDecoder;
 use crate::models::ItemKind;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError};
 use std::sync::Arc;
@@ -189,7 +188,7 @@ impl EngineHandle {
 
 struct Deck {
     item: QueueItem,
-    dec: Decoder,
+    dec: AnyDecoder,
     gain: f32,
     /// Enveloppe : valeur courante, cible, pas par trame.
     env: f32,
@@ -204,7 +203,7 @@ struct Deck {
 
 impl Deck {
     fn open(item: QueueItem, rate: u32) -> anyhow::Result<Self> {
-        let mut dec = Decoder::open(Path::new(&item.path), rate)?;
+        let mut dec = AnyDecoder::open(&item.path, rate)?;
         if item.cue_in > 0.05 {
             let _ = dec.seek(item.cue_in);
         }
