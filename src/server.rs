@@ -205,6 +205,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/devices", get(|| async { Json(json!(crate::audio::output::list_devices())) }))
         .route("/sorties", get(|| async { Json(json!(blocking(crate::audio::cue::devices).await)) }))
         .route("/telegram/essai", post(telegram_try))
+        .route("/alimentation", get(|| async { Json(json!(blocking(crate::safety::power_now).await)) }))
+        .route("/sauvegarde-externe", post(external_backup))
         .route("/communiques", get(messages_list))
         .route("/communiques/lien", get(messages_link))
         .route("/communiques/{id}", put(messages_update).delete(messages_delete))
@@ -2025,6 +2027,13 @@ async fn weather_generate(State(app): S, me: Me) -> R {
     Ok(Json(json!(c)))
 }
 
+async fn external_backup(State(app): S, me: Me) -> R {
+    need(&me, Role::Admin)?;
+    let a = app.clone();
+    let p = blocking(move || crate::safety::backup_now(&a)).await.map_err(|e| ApiErr(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({ "path": p })))
+}
+
 #[derive(Deserialize)]
 struct TelegramTry {
     text: String,
@@ -2188,6 +2197,14 @@ pub fn attention_list(a: &App) -> Vec<Value> {
             if st["ok"] == json!(false) {
                 out.push(json!({ "level": "warn", "text": format!("Source « {} » : {}", d["name"].as_str().unwrap_or(""), st["message"].as_str().unwrap_or("")), "link": "programmation?t=sources" }));
             }
+        }
+    }
+    if s.features.battery.enabled {
+        let p = crate::safety::power_now();
+        if p.present && !p.on_ac {
+            let lv = if p.percent <= s.features.battery.warn_percent { "critical" } else { "warn" };
+            let left = p.minutes_left.map(|m| format!(", environ {} h {:02} restantes", m / 60, m % 60)).unwrap_or_default();
+            out.push(json!({ "level": lv, "text": format!("Sur batterie : {} %{left} (coupure de courant ?)", p.percent), "link": "reglages?t=fonctions" }));
         }
     }
     let missing: i64 = a.db.with(|c| c.query_row("SELECT COUNT(*) FROM tracks WHERE missing=1", [], |r| r.get(0))).unwrap_or(0);

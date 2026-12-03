@@ -44,6 +44,8 @@ pub fn classify(text: &str) -> (&'static str, &'static str) {
     } else if t.starts_with("⚠️ « ") {
         // émission qui devait passer maintenant et n'a rien trouvé
         ("critical", "programmation?t=emissions")
+    } else if t.starts_with('🔋') {
+        ("warn", "antenne")
     } else if t.starts_with("⬆️") {
         ("info", "reglages?t=majs")
     } else if t.starts_with("⚠️") {

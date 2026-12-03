@@ -20,6 +20,7 @@ mod power;
 mod recorder;
 mod remote;
 mod rules;
+mod safety;
 mod server;
 mod stream;
 mod telegram;
@@ -313,6 +314,7 @@ async fn start_station(
     recorder::spawn_logger(app.clone());
     telegram::spawn(app.clone());
     weather::spawn(app.clone());
+    safety::spawn(app.clone());
     app::resume(&app);
     tokio::spawn(planner::Planner::new(app.clone()).run());
 

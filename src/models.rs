@@ -225,6 +225,8 @@ pub struct Features {
     pub messages: crate::messages::MessagesFeature,
     /// Action d'automatisation « Relayer un direct extérieur ».
     pub relay: bool,
+    pub battery: crate::safety::BatteryFeature,
+    pub backup: crate::safety::BackupFeature,
     /// Horloge de studio plein écran (second écran, tablette).
     pub studio_clock: bool,
 }

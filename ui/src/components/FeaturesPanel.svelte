@@ -40,6 +40,13 @@
       ],
     },
     {
+      title: 'Fiabilité',
+      items: [
+        { key: 'battery', icon: 'power', title: 'Surveillance de la batterie', desc: 'Pour un portable ou un onduleur que l’ordinateur sait lire : alerte dès la coupure de courant (avec le temps restant), alerte urgente quand la batterie est faible, et arrêt propre de l’ordinateur avant qu’elle ne soit vide si vous le souhaitez.', where: 'notifications et liste « à vérifier »' },
+        { key: 'backup', icon: 'download', title: 'Sauvegarde vers une clé USB ou un dossier synchronisé', desc: 'Chaque jour, une copie complète de la station (programmation, bibliothèque, réglages) dans le dossier de votre choix : clé USB, second disque, dossier Google Drive ou Nextcloud… En plus de la sauvegarde locale.', where: 'dans le dossier choisi' },
+      ],
+    },
+    {
       title: 'À distance',
       items: [
         { key: 'telegram', icon: 'remote', title: 'Pilotage par Telegram', desc: 'Le bot qui vous envoie les alertes devient une télécommande : /etat, /verifier, /suivant, /pause, /annonce <texte> (dit à l’antenne par la voix de synthèse)… Seules les conversations autorisées sont écoutées.', where: 'dans Telegram, en écrivant à votre bot' },
@@ -86,6 +93,12 @@
     await act(() => post('/c/events', { name: 'Météo du jour', enabled: true, days: [], dates: [], times: [schedAt], start: 'soft', action: { type: 'file', path: c.file }, intro: '', outro: '' }),
       `Météo programmée chaque jour à ${schedAt} (Programmation → Automatisations)`);
   }
+  let power = $state(null);
+  onMount(() => get('/alimentation').then((p) => (power = p)).catch(() => {}));
+  async function backupNow() {
+    const r = await act(() => post('/sauvegarde-externe'));
+    if (r) toast('Copie faite : ' + r.path);
+  }
   let tgCmd = $state('/etat');
   let tgReply = $state('');
   async function tgTry() {
@@ -117,6 +130,31 @@
           <label class="switch-l"><input type="checkbox" checked={isOn(f.key)} disabled={!isAdmin} onchange={(e) => toggle(f.key, e.currentTarget.checked)} /></label>
         </div>
 
+        {#if isOn(f.key) && f.key === 'battery' && draft.battery}
+          <div class="sub col">
+            {#if power}
+              <div class="small">{power.present ? `Batterie détectée : ${power.percent} % · ${power.on_ac ? 'sur secteur' : 'sur batterie'}` : 'Aucune batterie détectée sur cet ordinateur (ordinateur fixe sans onduleur lisible) : rien ne sera surveillé.'}</div>
+            {/if}
+            <div class="grid2">
+              <label class="field"><span>Alerte urgente sous {draft.battery.warn_percent} %</span><input type="range" min="5" max="80" step="5" bind:value={draft.battery.warn_percent} onchange={() => saveSub('battery')} /></label>
+              <label class="field"><span>{draft.battery.shutdown_percent ? `Arrêt propre de l’ordinateur sous ${draft.battery.shutdown_percent} %` : 'Ne jamais éteindre l’ordinateur'}</span><input type="range" min="0" max="30" step="1" bind:value={draft.battery.shutdown_percent} onchange={() => saveSub('battery')} />
+                <small>L’arrêt est annoncé et peut être annulé pendant le compte à rebours.</small></label>
+            </div>
+          </div>
+        {/if}
+        {#if isOn(f.key) && f.key === 'backup' && draft.backup}
+          <div class="sub col">
+            <div class="field"><span>Dossier de sauvegarde</span>
+              <div class="row"><input class="grow mono small" value={draft.backup.folder} readonly placeholder="choisissez une clé USB, un disque ou un dossier synchronisé" />
+                <button class="small" onclick={() => (picking = 'backup')}>Choisir</button></div></div>
+            <div class="grid2">
+              <label class="field"><span>Chaque jour à</span><input type="time" bind:value={draft.backup.at} onchange={() => saveSub('backup')} /></label>
+              <label class="field"><span>Garder les {draft.backup.keep} dernières copies</span><input type="range" min="1" max="90" bind:value={draft.backup.keep} onchange={() => saveSub('backup')} /></label>
+            </div>
+            <div class="row"><button class="small" disabled={!draft.backup.folder} onclick={backupNow}><Icon name="download" size={13} /> Sauvegarder maintenant</button>
+              <small class="muted">Clé débranchée au moment de la copie ? Vous êtes prévenu, et la copie se refait le lendemain.</small></div>
+          </div>
+        {/if}
         {#if isOn(f.key) && f.key === 'messages' && draft.messages}
           <div class="sub col">
             <label class="field"><span>Texte d’accueil du formulaire</span><input bind:value={draft.messages.welcome} onchange={() => saveSub('messages')} /></label>
@@ -203,6 +241,7 @@
   {/each}
 </div>
 
+{#if picking === 'backup'}<FilePicker mode="dir" onclose={() => (picking = null)} onpick={(p) => { draft.backup.folder = p; picking = null; saveSub('backup'); }} />{/if}
 {#if picking === 'logger'}<FilePicker mode="dir" onclose={() => (picking = null)} onpick={(p) => { draft.logger.folder = p; picking = null; saveSub('logger'); }} />{/if}
 
 <style>
