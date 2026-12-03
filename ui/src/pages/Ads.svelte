@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { docs, get, act, download, duplicateDoc } from '../lib/api.svelte.js';
+  import { on, features } from '../lib/features.svelte.js';
   import { DAYS, basename, clone, today } from '../lib/util.js';
   import Icon from '../components/Icon.svelte';
   import FilePicker from '../components/FilePicker.svelte';
@@ -92,6 +93,10 @@
           <label class="field"><span>Passages max. par jour <small>(0 = illimité)</small></span><input type="number" min="0" bind:value={sel.max_per_day} oninput={() => (dirty = true)} /></label>
           <label class="field"><span>Début</span><input type="date" bind:value={sel.from} onchange={() => (dirty = true)} /></label>
           <label class="field"><span>Fin</span><input type="date" bind:value={sel.until} onchange={() => (dirty = true)} /></label>
+          {#if on('invoicing')}
+            <label class="field"><span>Prix par passage <small>({features.value.invoicing?.currency || 'Ar'})</small></span><input type="number" min="0" bind:value={sel.unit_price} oninput={() => (dirty = true)} /></label>
+            <label class="field"><span>Ou forfait pour la campagne <small>(remplace le prix par passage)</small></span><input type="number" min="0" bind:value={sel.flat_price} oninput={() => (dirty = true)} /></label>
+          {/if}
           <label class="field"><span>Priorité : {sel.priority}</span><input type="range" min="-5" max="5" bind:value={sel.priority} oninput={() => (dirty = true)} /><small>Les plus prioritaires passent en premier dans l'écran</small></label>
         </div>
         <div class="field"><span>Jours <small>(aucun = tous)</small></span>
@@ -121,7 +126,11 @@
           <div class="row wrap">
             <input type="date" bind:value={repFrom} /> <span class="muted">→</span> <input type="date" bind:value={repTo} />
             <button onclick={() => act(() => download(`/report/campaign/${sel.id}?from=${repFrom}&to=${repTo}`, 'rapport.csv'))}><Icon name="download" size={14} /> Télécharger (CSV / Excel)</button>
+            {#if on('invoicing')}
+              <button class="primary" disabled={dirty} title={dirty ? 'Enregistrez d’abord' : ''} onclick={() => act(() => download(`/facture/${sel.id}?from=${repFrom}&to=${repTo}`, 'facture.html'))}><Icon name="file" size={14} /> Facture et attestation</button>
+            {/if}
           </div>
+          {#if on('invoicing')}<small class="muted">La facture compte les passages réellement diffusés sur la période (journal de diffusion) et joint l’attestation détaillée. Ouvrez le fichier puis « Imprimer / PDF ». Chaque facture reçoit un numéro qui se suit.</small>{/if}
         {/if}
       </div>
     {:else}

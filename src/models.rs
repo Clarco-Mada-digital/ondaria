@@ -227,6 +227,9 @@ pub struct Features {
     pub relay: bool,
     pub battery: crate::safety::BatteryFeature,
     pub backup: crate::safety::BackupFeature,
+    /// Tableau de bord (statistiques d'écoute et de diffusion).
+    pub dashboard: bool,
+    pub invoicing: crate::dashboard::InvoicingFeature,
     /// Horloge de studio plein écran (second écran, tablette).
     pub studio_clock: bool,
 }
@@ -727,6 +730,9 @@ pub struct Campaign {
     pub days: Vec<u8>,
     /// Priorité (plus haut = passe en premier dans l'écran).
     pub priority: i32,
+    /// Facturation : prix par passage, ou forfait pour la campagne (0 = non renseigné).
+    pub unit_price: u32,
+    pub flat_price: u32,
 }
 
 impl Default for Campaign {
@@ -743,6 +749,8 @@ impl Default for Campaign {
             hours: vec![],
             days: vec![],
             priority: 0,
+            unit_price: 0,
+            flat_price: 0,
         }
     }
 }

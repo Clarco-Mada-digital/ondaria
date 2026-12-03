@@ -205,6 +205,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/devices", get(|| async { Json(json!(crate::audio::output::list_devices())) }))
         .route("/sorties", get(|| async { Json(json!(blocking(crate::audio::cue::devices).await)) }))
         .route("/telegram/essai", post(telegram_try))
+        .route("/tableau-de-bord", get(dashboard_summary))
+        .route("/facture/{id}", get(invoice))
         .route("/alimentation", get(|| async { Json(json!(blocking(crate::safety::power_now).await)) }))
         .route("/sauvegarde-externe", post(external_backup))
         .route("/communiques", get(messages_list))
@@ -2025,6 +2027,32 @@ async fn weather_generate(State(app): S, me: Me) -> R {
     let a = app.clone();
     let c = blocking(move || crate::weather::generate(&a)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
     Ok(Json(json!(c)))
+}
+
+#[derive(Deserialize)]
+struct DaysQuery {
+    days: Option<u32>,
+}
+
+async fn dashboard_summary(State(app): S, me: Me, Query(q): Query<DaysQuery>) -> R {
+    need(&me, Role::Programmer)?;
+    let a = app.clone();
+    let v = blocking(move || crate::dashboard::summary(&a, q.days.unwrap_or(7).clamp(1, 365))).await?;
+    Ok(Json(v))
+}
+
+/// Facture et attestation de diffusion d'une campagne (page HTML à imprimer).
+async fn invoice(State(app): S, me: Me, AxPath(id): AxPath<String>, Query(q): Query<HashMap<String, String>>) -> Result<Response, ApiErr> {
+    need(&me, Role::Programmer)?;
+    let from = q.get("from").cloned().unwrap_or_else(|| "0000-00-00".into());
+    let to = q.get("to").cloned().unwrap_or_else(|| "9999-12-31".into());
+    let a = app.clone();
+    let (number, html) = blocking(move || crate::dashboard::invoice(&a, &id, &from, &to)).await.map_err(|e| ApiErr(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"facture-{number}.html\""))
+        .body(Body::from(html))
+        .unwrap())
 }
 
 async fn external_backup(State(app): S, me: Me) -> R {

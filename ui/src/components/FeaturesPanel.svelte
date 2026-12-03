@@ -40,6 +40,13 @@
       ],
     },
     {
+      title: 'Gestion',
+      items: [
+        { key: 'dashboard', icon: 'chart', title: 'Tableau de bord', desc: 'Auditeurs Internet heure par heure, titres et artistes les plus diffusés, spots publicitaires et recettes, incidents (blancs, coupures de flux). Les relevés d’écoute commencent à l’activation.', where: 'menu → Tableau de bord' },
+        { key: 'invoicing', icon: 'file', title: 'Facturation des annonceurs', desc: 'Prix par passage ou forfait sur chaque campagne, puis facture numérotée et attestation de diffusion (date et heure de chaque passage, d’après le journal), à imprimer ou enregistrer en PDF.', where: 'Pub & spots → une campagne' },
+      ],
+    },
+    {
       title: 'Fiabilité',
       items: [
         { key: 'battery', icon: 'power', title: 'Surveillance de la batterie', desc: 'Pour un portable ou un onduleur que l’ordinateur sait lire : alerte dès la coupure de courant (avec le temps restant), alerte urgente quand la batterie est faible, et arrêt propre de l’ordinateur avant qu’elle ne soit vide si vous le souhaitez.', where: 'notifications et liste « à vérifier »' },
@@ -130,6 +137,21 @@
           <label class="switch-l"><input type="checkbox" checked={isOn(f.key)} disabled={!isAdmin} onchange={(e) => toggle(f.key, e.currentTarget.checked)} /></label>
         </div>
 
+        {#if isOn(f.key) && f.key === 'invoicing' && draft.invoicing}
+          <div class="sub col">
+            <div class="grid2">
+              <label class="field"><span>Nom de la société / radio</span><input bind:value={draft.invoicing.company} onchange={() => saveSub('invoicing')} placeholder="(nom de la station)" /></label>
+              <label class="field"><span>Adresse</span><input bind:value={draft.invoicing.address} onchange={() => saveSub('invoicing')} /></label>
+              <label class="field"><span>Téléphone</span><input bind:value={draft.invoicing.phone} onchange={() => saveSub('invoicing')} /></label>
+              <label class="field"><span>E-mail</span><input bind:value={draft.invoicing.email} onchange={() => saveSub('invoicing')} /></label>
+              <label class="field"><span>Identifiants (NIF, STAT, RCS…)</span><input bind:value={draft.invoicing.ids} onchange={() => saveSub('invoicing')} /></label>
+              <label class="field"><span>Monnaie</span><input bind:value={draft.invoicing.currency} onchange={() => saveSub('invoicing')} /></label>
+              <label class="field"><span>TVA (%) <small>(0 = sans TVA)</small></span><input type="number" min="0" max="50" step="0.5" bind:value={draft.invoicing.tax} onchange={() => saveSub('invoicing')} /></label>
+              <label class="field"><span>Préfixe des numéros</span><input bind:value={draft.invoicing.prefix} onchange={() => saveSub('invoicing')} /><small>Ex. « F » → F-2026-0001, F-2026-0002…</small></label>
+            </div>
+            <label class="field"><span>Mention en bas de facture</span><input bind:value={draft.invoicing.footer} onchange={() => saveSub('invoicing')} /></label>
+          </div>
+        {/if}
         {#if isOn(f.key) && f.key === 'battery' && draft.battery}
           <div class="sub col">
             {#if power}
