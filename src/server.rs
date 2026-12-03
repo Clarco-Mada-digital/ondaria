@@ -205,6 +205,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/devices", get(|| async { Json(json!(crate::audio::output::list_devices())) }))
         .route("/sorties", get(|| async { Json(json!(blocking(crate::audio::cue::devices).await)) }))
         .route("/telegram/essai", post(telegram_try))
+        .route("/rds/essai", post(rds_try))
         .route("/interventions", get(vt_list))
         .route("/interventions/enregistrer", post(vt_start))
         .route("/interventions/stop", post(vt_stop))
@@ -2204,6 +2205,18 @@ async fn vt_delete(State(app): S, me: Me, Json(r): Json<VtDelete>) -> R {
     let ps = r.path.clone();
     let _ = app.db.with(|c| c.execute("DELETE FROM tracks WHERE path=?1", [&ps]));
     ok()
+}
+
+/// Envoie le titre en cours (ou un texte d'essai) à l'encodeur RDS.
+async fn rds_try(State(app): S, me: Me) -> R {
+    need(&me, Role::Admin)?;
+    let s = app.settings();
+    let f = s.features.rds.clone();
+    let (title, artist) = app.engine.snapshot.read().current.as_ref().map(|c| (c.item.title.clone(), c.item.artist.clone())).unwrap_or_else(|| ("Essai RDS".into(), s.station_name.clone()));
+    let text = crate::rds::text_for(&f, &s.station_name, &title, &artist, true).unwrap_or_default();
+    let t2 = text.clone();
+    blocking(move || crate::rds::send(&f, &t2, &title, &artist, &s.station_name)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!({ "sent": text })))
 }
 
 async fn external_backup(State(app): S, me: Me) -> R {

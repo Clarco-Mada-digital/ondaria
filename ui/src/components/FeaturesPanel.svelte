@@ -37,6 +37,7 @@
     {
       title: 'Studio',
       items: [
+        { key: 'rds', icon: 'stream', title: 'RDS (titre sur les autoradios)', desc: 'Le titre en cours envoyé à l’encodeur RDS de votre émetteur FM : commande réseau (TCP/UDP), adresse web, ou fichier texte surveillé par l’encodeur. Le format de commande se règle selon votre modèle.', where: 'sur les autoradios de vos auditeurs' },
         { key: 'voice_tracking', icon: 'mic', title: 'Interventions préparées (voice tracking)', desc: 'Enregistrez vos interventions à l’avance, sans passer à l’antenne, rangées par série et numérotées. Une source « Par numéro » les diffuse ensuite entre les titres : une émission « comme en direct », préparée quand vous voulez.', where: 'menu → Interventions' },
         { key: 'rundown', icon: 'log', title: 'Conducteur d’émission', desc: 'Préparez le déroulé d’un direct (rubriques, titres, invités, pubs, notes), puis laissez-vous guider : temps restant de la rubrique en cours, avance ou retard sur l’horaire, fichiers à lancer d’un clic.', where: 'menu → Conducteur' },
         { key: 'studio_clock', icon: 'clock', title: 'Horloge de studio plein écran', desc: 'Pour un second écran ou une tablette posée sur la console : grande heure, voyant « À L’ANTENNE » quand le micro est ouvert, compte à rebours du titre et de la prochaine émission.', where: 'barre latérale → Horloge plein écran' },
@@ -178,6 +179,33 @@
             </div>
             <div class="row"><button class="small" disabled={!draft.backup.folder} onclick={backupNow}><Icon name="download" size={13} /> Sauvegarder maintenant</button>
               <small class="muted">Clé débranchée au moment de la copie ? Vous êtes prévenu, et la copie se refait le lendemain.</small></div>
+          </div>
+        {/if}
+        {#if isOn(f.key) && f.key === 'rds' && draft.rds}
+          <div class="sub col">
+            <div class="grid2">
+              <label class="field"><span>Liaison avec l’encodeur</span>
+                <select bind:value={draft.rds.mode} onchange={() => saveSub('rds')}>
+                  <option value="tcp">Réseau TCP</option><option value="udp">Réseau UDP</option><option value="http">Adresse web (HTTP)</option><option value="fichier">Fichier texte</option>
+                </select></label>
+              {#if draft.rds.mode === 'tcp' || draft.rds.mode === 'udp'}
+                <label class="field"><span>Adresse et port de l’encodeur</span>
+                  <div class="row"><input class="grow mono" bind:value={draft.rds.host} onchange={() => saveSub('rds')} placeholder="192.168.1.50" /><input type="number" style="width:90px" bind:value={draft.rds.port} onchange={() => saveSub('rds')} /></div></label>
+              {:else if draft.rds.mode === 'http'}
+                <label class="field"><span>Adresse web <small>({'{text}'} = le texte)</small></span><input class="mono small" bind:value={draft.rds.url} onchange={() => saveSub('rds')} placeholder={'http://192.168.1.50/rds?rt={text}'} /></label>
+              {:else}
+                <label class="field"><span>Fichier lu par l’encodeur</span><input class="mono small" bind:value={draft.rds.file} onchange={() => saveSub('rds')} placeholder="/chemin/vers/rds.txt" /></label>
+              {/if}
+              {#if draft.rds.mode !== 'http'}
+                <label class="field"><span>Commande <small>({'{text}'}, {'{title}'}, {'{artist}'}, {'{station}'} ; 
+ = fin de ligne)</small></span><input class="mono small" bind:value={draft.rds.template} onchange={() => saveSub('rds')} /></label>
+              {/if}
+              <label class="field"><span>Pendant les jingles et pubs</span><input bind:value={draft.rds.idle_text} onchange={() => saveSub('rds')} placeholder="(rien)" /></label>
+              <label class="field"><span>Longueur maximale : {draft.rds.max_len}</span><input type="range" min="8" max="128" bind:value={draft.rds.max_len} onchange={() => saveSub('rds')} /><small>64 pour le RadioText standard</small></label>
+            </div>
+            <label class="check"><input type="checkbox" bind:checked={draft.rds.ascii} onchange={() => saveSub('rds')} /> Retirer les accents (beaucoup d’autoradios ne les affichent pas)</label>
+            <div class="row"><button class="small" onclick={async () => { const r = await act(() => post('/rds/essai')); if (r) toast('Envoyé : ' + r.sent); }}>Envoyer le titre en cours (essai)</button>
+              <small class="muted">Consultez la notice de votre encodeur pour le format exact (ex. « RT= », « TEXT= », « DPS= »).</small></div>
           </div>
         {/if}
         {#if isOn(f.key) && f.key === 'podcast' && draft.podcast}

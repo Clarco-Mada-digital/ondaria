@@ -19,6 +19,7 @@ mod models;
 mod planner;
 mod podcast;
 mod power;
+mod rds;
 mod recorder;
 mod remote;
 mod rules;
@@ -319,6 +320,7 @@ async fn start_station(
     weather::spawn(app.clone());
     safety::spawn(app.clone());
     dashboard::spawn(app.clone());
+    rds::spawn(app.clone());
     app::resume(&app);
     tokio::spawn(planner::Planner::new(app.clone()).run());
 
