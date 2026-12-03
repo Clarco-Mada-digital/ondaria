@@ -61,7 +61,21 @@ export async function markRead(ids) {
 
 /** Nombre à afficher sur la cloche et dans le titre de la fenêtre. */
 export function badgeCount() {
-  return notes.unread + notes.attention.filter((a) => a.level !== 'info').length;
+  return notes.unread + notes.attention.filter((a) => a.level !== 'info' && !a.hidden).length;
+}
+
+/** Masquer un point « à vérifier » (24 h, ou définitivement), ou le réafficher (hours = 0). */
+export async function hideAttention(key, hours) {
+  await post('/attention/masquer', { key, hours }).catch(() => {});
+  await loadAttention();
+}
+
+/** Effacer des notifications (ou tout l'historique déjà lu). */
+export async function deleteNotes(ids) {
+  await post('/notifications/effacer', ids ? { ids } : { read: true }).catch(() => {});
+  notes.items = ids ? notes.items.filter((n) => !ids.includes(n.id)) : notes.items.filter((n) => !n.read && n.level !== 'info');
+  notes.urgent = notes.urgent.filter((g) => !ids || !g.ids.some((id) => ids.includes(id)));
+  notes.unread = notes.items.filter((n) => !n.read && n.level !== 'info').length;
 }
 
 export function askSystemNotifications() {

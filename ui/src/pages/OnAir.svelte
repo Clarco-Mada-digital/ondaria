@@ -6,6 +6,8 @@
   import Meter from '../components/Meter.svelte';
   import Icon from '../components/Icon.svelte';
   import Cartwall from '../components/Cartwall.svelte';
+  import RundownLive from '../components/RundownLive.svelte';
+  import { on as featureOn } from '../lib/features.svelte.js';
   import FilePicker from '../components/FilePicker.svelte';
   import OnlineSearch from '../components/OnlineSearch.svelte';
   import { keyOf } from '../lib/shortcuts.svelte.js';
@@ -223,6 +225,7 @@
           <span class="tiny muted">{live.status?.automation ? 'la grille remplit l’antenne' : 'mode assisté : vous gérez la file'}</span>
         </span>
       </button>
+      {#if featureOn('rundown')}<RundownLive />{/if}
       {#if nextShow}
         <div class="next-show" style="--c:{nextShow.color}">
           <span class="label">Prochaine émission</span>

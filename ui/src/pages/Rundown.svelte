@@ -2,34 +2,29 @@
   // Conducteur d'émission (fonction optionnelle) : préparer le déroulé, puis se
   // laisser guider pendant le direct (temps restant par rubrique, avance/retard).
   import { onMount } from 'svelte';
-  import { docs, post, act, live, duplicateDoc } from '../lib/api.svelte.js';
+  import { docs, act, duplicateDoc } from '../lib/api.svelte.js';
   import { PALETTE, basename, clone } from '../lib/util.js';
   import Icon from '../components/Icon.svelte';
   import FilePicker from '../components/FilePicker.svelte';
+  import { rd, startRundown } from '../lib/rundown.svelte.js';
 
   const KINDS = { rubrique: 'Rubrique', titre: 'Titre', jingle: 'Jingle', pub: 'Pub', intervention: 'Intervention', invite: 'Invité', note: 'Note' };
   let list = $state([]);
   let sel = $state(null);
   let dirty = $state(false);
   let picking = $state(null);
-  // Direct : position et horloge de la rubrique en cours
-  let liveIdx = $state(-1);
-  let itemStart = $state(0);
-  let showStart = $state(0);
-  let now = $state(Date.now());
 
   async function load() {
     list = await docs.list('rundowns');
   }
   onMount(() => {
     load();
-    const t = setInterval(() => (now = Date.now()), 250);
-    return () => clearInterval(t);
+    return () => {};
   });
   function create() {
     sel = { name: 'Nouvelle émission', color: PALETTE[list.length % PALETTE.length], start: '', items: [{ kind: 'jingle', label: 'Générique', seconds: 30, path: '', notes: '' }, { kind: 'rubrique', label: 'Ouverture', seconds: 180, path: '', notes: 'Bonjour, bienvenue…' }] };
     dirty = true;
-    liveIdx = -1;
+    
   }
   async function save() {
     sel = await act(() => docs.save('rundowns', sel), 'Conducteur enregistré');
@@ -52,56 +47,26 @@
   const total = $derived((sel?.items || []).reduce((a, x) => a + (+x.seconds || 0), 0));
   const setDur = (it, v) => { const [m, s] = String(v).split(':'); it.seconds = s === undefined ? Math.round(+m * 60) : (+m || 0) * 60 + (+s || 0); dirty = true; };
 
-  // ---- Direct
-  function goLive() { liveIdx = 0; itemStart = Date.now(); showStart = Date.now(); }
-  function next() { if (liveIdx < sel.items.length - 1) { liveIdx++; itemStart = Date.now(); } else { liveIdx = -1; } }
-  function prev() { if (liveIdx > 0) { liveIdx--; itemStart = Date.now(); } }
-  const item = $derived(sel && liveIdx >= 0 ? sel.items[liveIdx] : null);
-  const elapsed = $derived((now - itemStart) / 1000);
-  const left = $derived(item ? item.seconds - elapsed : 0);
-  // retard : temps passé depuis le début - temps prévu pour les rubriques déjà faites
-  const planned = $derived(sel && liveIdx >= 0 ? sel.items.slice(0, liveIdx).reduce((a, x) => a + (+x.seconds || 0), 0) + Math.min(elapsed, item?.seconds || 0) : 0);
-  const drift = $derived(liveIdx >= 0 ? (now - showStart) / 1000 - planned : 0);
-  const play = (it, mode) => act(() => post('/player/play', { path: it.path, mode }), mode === 'now' ? 'À l’antenne' : 'Passera après le titre en cours');
-  const micOn = $derived(!!live.status?.snapshot?.mic_open);
 </script>
 
 <div class="page">
   <div class="page-head">
-    <div><h1>Conducteur d’émission</h1><p>Préparez le déroulé, puis laissez-vous guider pendant le direct : temps restant par rubrique, avance ou retard, fichiers à lancer.</p></div>
+    <div><h1>Conducteur d’émission</h1><p>Préparez ici le déroulé de vos directs. Pendant l’émission, il s’affiche sur la page <a href="#/antenne">Antenne</a>, à côté du micro : rubrique en cours, temps restant, notes, avance ou retard. Rubrique suivante : bouton ou Ctrl + →.</p></div>
   </div>
 
-  {#if sel && liveIdx >= 0 && item}
-    <div class="panel livebox">
-      <div class="row wrap">
-        <span class="chip" class:accent={micOn}>{micOn ? '● Micro ouvert' : 'Micro fermé'}</span>
-        <b class="grow">{sel.name} · {liveIdx + 1}/{sel.items.length}</b>
-        <span class="drift" class:late={drift > 30} class:early={drift < -30}>{Math.abs(drift) < 30 ? 'À l’heure' : drift > 0 ? `Retard ${mmss(drift)}` : `Avance ${mmss(-drift)}`}</span>
-        <button class="ghost" onclick={() => (liveIdx = -1)}>Terminer</button>
-      </div>
-      <div class="now">
-        <span class="kind">{KINDS[item.kind] || item.kind}</span>
-        <div class="label">{item.label}</div>
-        <div class="count num" class:over={left < 0} class:soon={left >= 0 && left < 15}>{mmss(left)}</div>
-        {#if item.notes}<div class="notes">{item.notes}</div>{/if}
-        {#if item.path}
-          <div class="row"><button class="primary" onclick={() => play(item, 'now')}><Icon name="play" size={14} /> Lancer {basename(item.path)}</button><button onclick={() => play(item, 'next')}>Après le titre</button></div>
-        {/if}
-      </div>
-      <div class="row">
-        <button onclick={prev} disabled={liveIdx === 0}>← Précédent</button>
-        <div class="grow small muted ellipsis">Ensuite : {sel.items[liveIdx + 1] ? `${KINDS[sel.items[liveIdx + 1].kind]} · ${sel.items[liveIdx + 1].label} (${mmss(sel.items[liveIdx + 1].seconds)})` : 'fin de l’émission'}</div>
-        <button class="primary big" onclick={next}>{liveIdx < sel.items.length - 1 ? 'Rubrique suivante →' : 'Terminer ✓'}</button>
-      </div>
+  {#if rd.live}
+    <div class="panel row wrap" style="margin-bottom:var(--gap);border-color:var(--accent)">
+      <Icon name="onair" size={16} />
+      <span class="grow">Direct en cours : <b>{rd.live.rundown.name}</b> · {rd.live.idx + 1}/{rd.live.rundown.items.length}</span>
+      <a class="btn primary" href="#/antenne">Suivre sur la page Antenne</a>
     </div>
   {/if}
-
   <div class="split">
     <div class="col">
       <button class="primary" onclick={create}><Icon name="plus" size={15} /> Nouveau conducteur</button>
       <div class="card-list">
         {#each list as r (r.id)}
-          <button class="item-card" class:sel={sel?.id === r.id} onclick={() => { sel = clone(r); dirty = false; liveIdx = -1; }}>
+          <button class="item-card" class:sel={sel?.id === r.id} onclick={() => { sel = clone(r); dirty = false;  }}>
             <span class="swatch" style="background:{r.color}"></span>
             <span class="grow"><b>{r.name}</b><span class="tiny muted" style="display:block">{r.items.length} élément(s) · {mmss(r.items.reduce((a, x) => a + (+x.seconds || 0), 0))}{r.start ? ' · ' + r.start : ''}</span></span>
           </button>
@@ -140,7 +105,7 @@
           {#if sel.id}<button class="danger" onclick={remove}><Icon name="trash" size={14} /></button><button onclick={duplicate}><Icon name="copy" size={14} /> Dupliquer</button>{/if}
           {#if dirty}<span class="chip warn">Non enregistré</span>{/if}
           <button class="right" onclick={save}><Icon name="check" size={14} /> Enregistrer</button>
-          <button class="primary" disabled={!sel.items.length} onclick={async () => { if (dirty) await save(); goLive(); }}><Icon name="onair" size={15} /> Démarrer le direct</button>
+          <button class="primary" disabled={!sel.items.length} onclick={async () => { if (dirty) await save(); startRundown(sel); location.hash = '#/antenne'; }}><Icon name="onair" size={15} /> Démarrer le direct</button>
         </div>
       </div>
     {:else}
@@ -154,16 +119,4 @@
 <style>
   .title-input { font-size: 1.2rem; font-weight: 700; background: transparent; border-color: transparent; }
   .it { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
-  .livebox { margin-bottom: var(--gap); border-color: var(--accent); display: flex; flex-direction: column; gap: 12px; }
-  .now { text-align: center; padding: 10px 0; display: flex; flex-direction: column; gap: 8px; align-items: center; }
-  .now .kind { text-transform: uppercase; letter-spacing: .1em; font-size: .75rem; color: var(--ink-2); }
-  .now .label { font-size: 1.8rem; font-weight: 800; }
-  .count { font-size: 4rem; font-weight: 800; color: var(--accent); line-height: 1; }
-  .count.soon { color: var(--warn); }
-  .count.over { color: var(--err); }
-  .notes { font-size: 1.1rem; white-space: pre-wrap; max-width: 760px; background: var(--bg); padding: 10px 14px; border-radius: 10px; }
-  .drift { font-weight: 700; }
-  .drift.late { color: var(--err); }
-  .drift.early { color: var(--ok); }
-  .big { padding: 12px 18px; }
 </style>

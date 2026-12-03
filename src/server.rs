@@ -233,6 +233,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/notifications", get(notices_list))
         .route("/notifications/lu", post(notices_read))
         .route("/attention", get(attention))
+        .route("/attention/masquer", post(attention_hide))
+        .route("/notifications/effacer", post(notices_delete))
         .route("/preecoute", get(cue_status))
         .route("/preecoute/jouer", post(cue_play))
         .route("/preecoute/bip", post(cue_beep))
@@ -2445,7 +2447,76 @@ pub fn attention_list(a: &App) -> Vec<Value> {
         out.push(json!({ "level": "info", "text": format!("Ondaria {} est disponible", up.latest), "link": "reglages?t=majs" }));
     }
     out.sort_by_key(|x| match x["level"].as_str() { Some("critical") => 0, Some("warn") => 1, _ => 2 });
+    // Clé stable de chaque point (sans les chiffres qui bougent : %, secondes…),
+    // et ceux que l'utilisateur a masqués
+    let hidden = attention_hidden(a);
+    let now_s = crate::db::now_str();
+    for x in out.iter_mut() {
+        let k = attention_key(x["text"].as_str().unwrap_or(""));
+        let masked = hidden.get(&k).map(|until| until.as_str() > now_s.as_str()).unwrap_or(false);
+        x["key"] = json!(k);
+        x["hidden"] = json!(masked);
+    }
     out
+}
+
+fn attention_key(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let t: String = text.chars().filter(|c| !c.is_ascii_digit()).collect();
+    Sha256::digest(t.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Points masqués : clé → masqué jusqu'à (date « AAAA-MM-JJTHH:MM:SS »).
+fn attention_hidden(a: &App) -> std::collections::HashMap<String, String> {
+    a.db.kv_get("attention.masques").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+}
+
+#[derive(Deserialize)]
+struct HideReq {
+    key: String,
+    /// heures (0 = réafficher, 87600 ≈ définitivement)
+    hours: i64,
+}
+
+async fn attention_hide(State(app): S, Json(r): Json<HideReq>) -> R {
+    let mut h = attention_hidden(&app);
+    let now = chrono::Local::now().naive_local();
+    // ménage des masquages expirés
+    let now_s = crate::db::now_str();
+    h.retain(|_, until| until.as_str() > now_s.as_str());
+    if r.hours <= 0 {
+        h.remove(&r.key);
+    } else {
+        h.insert(r.key, (now + chrono::Duration::hours(r.hours)).format("%Y-%m-%dT%H:%M:%S").to_string());
+    }
+    app.db.kv_set("attention.masques", &serde_json::to_string(&h).unwrap_or_default());
+    ok()
+}
+
+#[derive(Deserialize)]
+struct DelNotices {
+    #[serde(default)]
+    ids: Vec<i64>,
+    /// tout l'historique déjà lu
+    #[serde(default)]
+    read: bool,
+}
+
+async fn notices_delete(State(app): S, Json(r): Json<DelNotices>) -> R {
+    let db = app.db.clone();
+    blocking(move || {
+        db.with(|c| {
+            if r.read {
+                c.execute("DELETE FROM notices WHERE read=1 OR level='info'", [])?;
+            }
+            for id in &r.ids {
+                c.execute("DELETE FROM notices WHERE id=?1", [id])?;
+            }
+            Ok(())
+        })
+    })
+    .await?;
+    ok()
 }
 
 // ------------------------------------------------------------------ Pré-écoute

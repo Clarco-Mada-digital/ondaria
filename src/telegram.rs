@@ -87,7 +87,7 @@ pub fn handle(app: &Arc<App>, text: &str, actions: bool) -> String {
         "start" | "aide" | "help" => HELP.into(),
         "etat" | "état" | "status" => status(app),
         "verifier" | "vérifier" => {
-            let list = crate::server::attention_list(app);
+            let list: Vec<_> = crate::server::attention_list(app).into_iter().filter(|a| a["hidden"] != true).collect();
             if list.is_empty() {
                 "✓ Rien à signaler : les émissions des prochaines 48 h ont leurs fichiers, les flux sont en ligne.".into()
             } else {
@@ -162,7 +162,7 @@ fn status(app: &App) -> String {
         let l = st.listeners.map(|n| format!(" · {n} auditeur(s)")).unwrap_or_default();
         out.push(format!("📡 {} : {}{l}", st.name, st.state));
     }
-    let n = crate::server::attention_list(app).iter().filter(|a| a["level"] != "info").count();
+    let n = crate::server::attention_list(app).iter().filter(|a| a["level"] != "info" && a["hidden"] != true).count();
     if n > 0 {
         out.push(format!("⚠️ {n} point(s) à vérifier : /verifier"));
     }

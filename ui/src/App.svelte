@@ -20,6 +20,7 @@
   import CueAsk from './components/CueAsk.svelte';
   import { loadFeatures, on as featureOn } from './lib/features.svelte.js';
   import StudioClock from './pages/StudioClock.svelte';
+  import { nextItem } from './lib/rundown.svelte.js';
   import Messages from './pages/Messages.svelte';
   import Dashboard from './pages/Dashboard.svelte';
   import VoiceTracks from './pages/VoiceTracks.svelte';
@@ -190,6 +191,7 @@
           return;
         case 'palette': paletteOpen = !paletteOpen; return;
         case 'rail': toggleRail(); return;
+        case 'rundownNext': return nextItem();
         case 'guide': guideOpen = true; return;
         case 'help': helpOpen = !helpOpen; return;
         default:
