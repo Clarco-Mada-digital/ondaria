@@ -30,6 +30,39 @@ pub fn pick_index(n: usize) -> usize {
     }
 }
 
+/// Hasard « du jour » : avec « une fois par jour », le tirage dépend de la date
+/// (et de la source). L'aperçu, la vérification et l'antenne tombent donc sur le
+/// même fichier, même avant la première diffusion de la journée.
+struct Dice(Option<u64>);
+
+impl Dice {
+    fn for_day(s: &Source, date: NaiveDate) -> Self {
+        if s.advance != Advance::Daily {
+            return Dice(None);
+        }
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in format!("{}|{date}", s.id).bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        Dice(Some(h | 1))
+    }
+    fn pick(&mut self, n: usize) -> usize {
+        if n == 0 {
+            return 0;
+        }
+        match &mut self.0 {
+            Some(x) => {
+                *x ^= *x << 13;
+                *x ^= *x >> 7;
+                *x ^= *x << 17;
+                (*x % n as u64) as usize
+            }
+            None => pick_index(n),
+        }
+    }
+}
+
 // ------------------------------------------------------------------ Mémoire
 
 /// Où sont mémorisées les positions (dernier épisode, tirages…).
@@ -508,6 +541,7 @@ fn resolve_inner(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, c
         return fallback(s, &files, "le dossier est vide".into());
     }
     let count = s.count.max(1) as usize;
+    let mut dice = Dice::for_day(s, date);
     match s.mode {
         PickMode::Date => {
             let target = date + chrono::Duration::days(s.date_offset as i64);
@@ -545,7 +579,7 @@ fn resolve_inner(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, c
                         pool = files.iter().collect();
                     }
                 }
-                let p = pool[pick_index(pool.len())].clone();
+                let p = pool[dice.pick(pool.len())].clone();
                 played.push(rel(&p));
                 chosen.push(p);
             }
@@ -569,7 +603,7 @@ fn resolve_inner(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, c
             let mut chosen = vec![];
             for _ in 0..count.min(files.len()) {
                 let pool: Vec<&PathBuf> = files.iter().filter(|p| Some(rel_of(&dir, p)) != last || files.len() == 1).collect();
-                chosen.push(pool[pick_index(pool.len())].clone());
+                chosen.push(pool[dice.pick(pool.len())].clone());
             }
             if commit {
                 if let Some(l) = chosen.last() {
@@ -714,6 +748,34 @@ mod tests {
         assert_eq!(pick(&db, &dir, &s, d1), ["Episode 1.mp3"]);
         assert_eq!(pick(&db, &dir, &s, d2), ["Episode 1.mp3"]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn aleatoire_une_fois_par_jour() {
+        // Matin, après-midi, soir : le même fichier ; le lendemain, un autre tirage
+        let files: Vec<String> = (1..=12).map(|i| format!("Emission {i}.mp3")).collect();
+        let refs: Vec<&str> = files.iter().map(|s| s.as_str()).collect();
+        for no_repeat in [true, false] {
+            let (db, dir, mut s) = setup(&format!("rnd{no_repeat}"), &refs);
+            s.mode = PickMode::Random;
+            s.random_no_repeat = no_repeat;
+            s.advance = Advance::Daily;
+            let d1 = d(2026, 12, 1);
+            let matin = pick(&db, &dir, &s, d1);
+            assert_eq!(pick(&db, &dir, &s, d1), matin, "après-midi (sans répétition : {no_repeat})");
+            assert_eq!(pick(&db, &dir, &s, d1), matin, "soir (sans répétition : {no_repeat})");
+            // L'aperçu et la vérification annoncent ce qui passera vraiment
+            let (db2, dir2, mut s2) = setup(&format!("rndp{no_repeat}"), &refs);
+            s2.mode = PickMode::Random;
+            s2.random_no_repeat = no_repeat;
+            s2.advance = Advance::Daily;
+            let d2 = d(2026, 12, 2);
+            let annonces: Vec<_> = (0..3).map(|_| pick(&Sim::new(&db2), &dir2, &s2, d2)).collect();
+            assert!(annonces.windows(2).all(|w| w[0] == w[1]), "aperçus différents : {annonces:?}");
+            assert_eq!(pick(&db2, &dir2, &s2, d2), annonces[0], "l'antenne doit jouer ce qu'annonçait l'aperçu");
+            let _ = std::fs::remove_dir_all(dir2);
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

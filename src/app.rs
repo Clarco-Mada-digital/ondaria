@@ -14,8 +14,43 @@ use std::sync::Arc;
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Notice {
+    pub id: i64,
     pub at: String,
     pub text: String,
+    /// « info », « warn » (à vérifier), « critical » (urgent : reste affiché jusqu'à confirmation)
+    pub level: String,
+    /// Page concernée (« programmation?t=verification »…)
+    pub link: String,
+    pub read: bool,
+}
+
+/// Importance et page concernée d'une alerte, d'après son texte.
+pub fn classify(text: &str) -> (&'static str, &'static str) {
+    let t = text.trim_start();
+    if t.starts_with('🔇') {
+        ("critical", "antenne")
+    } else if t.contains("hors ligne") && t.contains("Flux") {
+        ("critical", "diffusion")
+    } else if t.starts_with("✅") {
+        ("info", "diffusion")
+    } else if t.starts_with("📅") {
+        ("warn", "programmation?t=verification")
+    } else if t.starts_with("Lecture impossible") {
+        ("warn", "bibliotheque")
+    } else if t.contains("pas de nouvelle publication") {
+        ("warn", "programmation?t=sources")
+    } else if t.starts_with("⚠️ Studio") {
+        ("warn", "studio")
+    } else if t.starts_with("⚠️ « ") {
+        // émission qui devait passer maintenant et n'a rien trouvé
+        ("critical", "programmation?t=emissions")
+    } else if t.starts_with("⬆️") {
+        ("info", "reglages?t=majs")
+    } else if t.starts_with("⚠️") {
+        ("warn", "")
+    } else {
+        ("info", "")
+    }
 }
 
 pub struct App {
@@ -30,6 +65,8 @@ pub struct App {
     pub local_output: Arc<AtomicBool>,
     /// Volume des haut-parleurs de cet ordinateur (pas de la diffusion).
     pub monitor: Arc<crate::audio::output::Monitor>,
+    /// Pré-écoute sur une autre carte son (les auditeurs ne l'entendent pas)
+    pub cue: crate::audio::cue::Cue,
     pub scanning: AtomicBool,
     pub started_at: i64,
     /// Extinction programmée (horodatage en ms, 0 = aucune) et jeton
@@ -54,6 +91,7 @@ impl App {
             streams,
             local_output: Arc::new(AtomicBool::new(s.local_output)),
             monitor,
+            cue: crate::audio::cue::Cue::new(),
             settings: RwLock::new(s),
             analyzer_wake: Arc::new(AtomicBool::new(false)),
             notices,
@@ -124,7 +162,19 @@ impl App {
     /// Notification dans l'interface, et à l'extérieur (Telegram, webhook) si demandé.
     pub fn alert(&self, text: String, external: bool) {
         tracing::info!("alerte : {text}");
-        let _ = self.notices.send(Notice { at: now_str(), text: text.clone() });
+        let (level, link) = classify(&text);
+        let at = now_str();
+        // Gardée dans l'historique (les 500 dernières) : rien ne se perd si personne ne regardait
+        let id = self
+            .db
+            .with(|c| {
+                c.execute("INSERT INTO notices(at,level,text,link) VALUES(?1,?2,?3,?4)", rusqlite::params![at, level, text, link])?;
+                let id = c.last_insert_rowid();
+                c.execute("DELETE FROM notices WHERE id <= ?1 - 500", [id])?;
+                Ok(id)
+            })
+            .unwrap_or(0);
+        let _ = self.notices.send(Notice { id, at, text: text.clone(), level: level.into(), link: link.into(), read: false });
         if !external {
             return;
         }

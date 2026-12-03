@@ -119,7 +119,7 @@ export function connectLive() {
       live.receivedAt = now;
       live.status = m.data;
     } else if (m.type === 'notice') {
-      toast(m.data.text, 'info', 7000);
+      hooks.notice(m.data);
     }
   };
   ws.onclose = () => {
@@ -138,11 +138,17 @@ class Toasts {
 }
 export const toasts = new Toasts();
 let tid = 0;
+/** ms = 0 : le message reste jusqu'à ce qu'on le ferme. */
 export function toast(text, kind = 'ok', ms = 3500) {
   const id = ++tid;
-  toasts.items = [...toasts.items, { id, text, kind }];
-  setTimeout(() => (toasts.items = toasts.items.filter((t) => t.id !== id)), ms);
+  toasts.items = [...toasts.items, { id, text, kind, sticky: ms === 0 }].slice(-6);
+  if (ms > 0) setTimeout(() => closeToast(id), ms);
 }
+export function closeToast(id) {
+  toasts.items = toasts.items.filter((t) => t.id !== id);
+}
+/** Branché par l'application : que faire d'une alerte reçue en direct. */
+export const hooks = { notice: (n) => toast(n.text, 'info', 7000) };
 
 /** Exécute une action et affiche le résultat */
 export async function act(fn, okText) {

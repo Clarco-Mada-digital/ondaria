@@ -12,7 +12,17 @@
   let inputs = $state([]);
   let capturing = $state(null);
   let s = $state(null);
-  let devices = $state([]);
+  let devices = $state([]); // [{ name, label, kind }]
+  let cueInfo = $state(null);
+  const devOpts = (cur) => (cur && !devices.some((d) => d.name === cur) ? [...devices, { name: cur, label: cur }] : devices);
+  async function beep(device) {
+    if (!device) return;
+    await act(() => post('/preecoute/bip', { device }), 'Bip joué : l’entendez-vous dans votre casque, et pas à l’antenne ?');
+  }
+  // Même règle que le serveur, pour avertir avant d'enregistrer
+  const isDef = (n) => !n || ['default', 'pipewire', 'pulse', 'sysdefault'].includes(String(n).toLowerCase());
+  const cardOf = (n) => (String(n || '').match(/CARD=([^,\s]+)/) || [])[1];
+  const sameOut = (a, b) => (isDef(a) && isDef(b)) || (cardOf(a) && cardOf(a) === cardOf(b)) || (a && a === b);
   let clocks = $state([]);
   let cats = $state([]);
   let hist = $state([]);
@@ -54,7 +64,8 @@
 
   async function load() {
     s = await get('/settings');
-    [devices, clocks, cats] = await Promise.all([get('/devices').catch(() => []), docs.list('clocks'), docs.list('categories')]);
+    [devices, clocks, cats] = await Promise.all([get('/sorties').catch(() => []), docs.list('clocks'), docs.list('categories')]);
+    cueInfo = await get('/preecoute').catch(() => null);
   }
   async function loadHist() {
     hist = await get('/history?limit=150').catch(() => []);
@@ -296,7 +307,26 @@
           <div class="field" style="grid-column:1/-1"><span class="label" style="margin-top:8px">Sortie</span></div>
           <div class="field"><span>Carte son</span>
             <label class="check"><input type="checkbox" bind:checked={s.local_output} onchange={mark} /> Jouer aussi sur cet ordinateur (écoute, émetteur FM, console)</label>
-            <select bind:value={s.output_device} onchange={mark}><option value={null}>Carte par défaut</option>{#each devices as d}<option value={d}>{d}</option>{/each}</select>
+            <select bind:value={s.output_device} onchange={mark}><option value={null}>Sortie par défaut du système</option>{#each devOpts(s.output_device) as d}{#if d.name !== 'default'}<option value={d.name}>{d.label}</option>{/if}{/each}</select>
+            <small>La carte de l'antenne : celle qui va à l'émetteur FM ou à la console.</small>
+          </div>
+          <div class="field"><span>Carte de pré-écoute <small>(essais du Studio, voix…)</small></span>
+            <div class="row">
+              <select class="grow" bind:value={s.cue_device} onchange={mark}>
+                <option value={null}>Aucune : demander avant d’écouter un essai</option>
+                {#each devOpts(s.cue_device) as d}<option value={d.name}>{d.label}</option>{/each}
+              </select>
+              <button class="small" disabled={!s.cue_device} onclick={() => beep(s.cue_device)} title="Jouer un petit carillon sur cette carte"><Icon name="play" size={13} /> Bip</button>
+            </div>
+            {#if s.local_output && s.cue_device && sameOut(s.output_device, s.cue_device)}
+              <small style="color:var(--err)">⚠ C’est la même carte que l’antenne : vos auditeurs entendraient vos essais.</small>
+            {:else if s.local_output && s.cue_device && (isDef(s.output_device) || isDef(s.cue_device))}
+              <small style="color:var(--warn)">Cartes différentes : avec « Bip », vérifiez à l’oreille que la pré-écoute ne sort pas aussi à l’antenne.</small>
+            {:else if s.cue_device}
+              <small style="color:var(--ok)">✓ Pré-écoute séparée : les auditeurs n’entendent pas vos essais.</small>
+            {:else}
+              <small>Comme le bouton « PFL » d’une console : un casque ou une petite carte USB pour écouter sans passer à l’antenne. La diffusion Internet n’est jamais concernée.</small>
+            {/if}
           </div>
         </div>
       {:else if tab === 'automate'}

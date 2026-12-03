@@ -203,6 +203,14 @@ pub fn router(app: Arc<App>) -> Router {
         // diffusion
         .route("/streams/test", post(stream_test))
         .route("/devices", get(|| async { Json(json!(crate::audio::output::list_devices())) }))
+        .route("/sorties", get(|| async { Json(json!(blocking(crate::audio::cue::devices).await)) }))
+        .route("/notifications", get(notices_list))
+        .route("/notifications/lu", post(notices_read))
+        .route("/attention", get(attention))
+        .route("/preecoute", get(cue_status))
+        .route("/preecoute/jouer", post(cue_play))
+        .route("/preecoute/bip", post(cue_beep))
+        .route("/preecoute/stop", post(cue_stop))
         // accès
         .route("/tokens", get(tokens_list).post(tokens_create))
         .route("/tokens/{id}", delete(tokens_delete))
@@ -1814,6 +1822,7 @@ async fn config_import(State(app): S, me: Me, Json(req): Json<ImportReq>) -> R {
             // Le matériel son est propre à chaque ordinateur
             let cur = a.settings();
             s.output_device = cur.output_device;
+            s.cue_device = cur.cue_device;
             s.mic.device = cur.mic.device;
             a.save_settings(s, &who)?;
         }
@@ -1842,6 +1851,202 @@ async fn config_import(State(app): S, me: Me, Json(req): Json<ImportReq>) -> R {
     }
     app.alert(format!("📦 Configuration importée par « {} »", me.name), false);
     Ok(Json(json!({ "ok": true, "missing": missing, "counts": counts })))
+}
+
+// ------------------------------------------------------------------ Notifications
+
+#[derive(Deserialize)]
+struct NoticeQuery {
+    limit: Option<i64>,
+}
+
+async fn notices_list(State(app): S, Query(q): Query<NoticeQuery>) -> R {
+    let db = app.db.clone();
+    let v = blocking(move || {
+        db.with(|c| {
+            let mut st = c.prepare("SELECT id,at,level,text,link,read FROM notices ORDER BY id DESC LIMIT ?1")?;
+            let items: Vec<Value> = st
+                .query_map([q.limit.unwrap_or(150).min(500)], |r| {
+                    Ok(json!({ "id": r.get::<_, i64>(0)?, "at": r.get::<_, String>(1)?, "level": r.get::<_, String>(2)?,
+                        "text": r.get::<_, String>(3)?, "link": r.get::<_, String>(4)?, "read": r.get::<_, i64>(5)? != 0 }))
+                })?
+                .filter_map(|x| x.ok())
+                .collect();
+            let unread: i64 = c.query_row("SELECT COUNT(*) FROM notices WHERE read=0 AND level<>'info'", [], |r| r.get(0))?;
+            Ok(json!({ "items": items, "unread": unread }))
+        })
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct ReadReq {
+    #[serde(default)]
+    ids: Vec<i64>,
+    #[serde(default)]
+    all: bool,
+}
+
+async fn notices_read(State(app): S, Json(r): Json<ReadReq>) -> R {
+    let db = app.db.clone();
+    blocking(move || {
+        db.with(|c| {
+            if r.all {
+                c.execute("UPDATE notices SET read=1 WHERE read=0", [])?;
+            }
+            for id in &r.ids {
+                c.execute("UPDATE notices SET read=1 WHERE id=?1", [id])?;
+            }
+            Ok(())
+        })
+    })
+    .await?;
+    ok()
+}
+
+/// Ce qui demande l'attention MAINTENANT (recalculé à chaque fois, disparaît
+/// une fois réglé) : émissions sans fichier, flux coupés, blanc d'antenne…
+async fn attention(State(app): S) -> R {
+    let a = app.clone();
+    let v = blocking(move || {
+        let mut out: Vec<Value> = vec![];
+        let now = chrono::Local::now().naive_local();
+        let s = a.settings();
+        let snap = a.engine.snapshot.read().clone();
+        if s.on_air && snap.silent_for > s.dead_air_seconds.max(5) as f32 {
+            out.push(json!({ "level": "critical", "text": format!("Blanc d'antenne depuis {} s", snap.silent_for as u32), "link": "antenne" }));
+        }
+        for st in a.streams.statuses() {
+            if st.state == "erreur" || (st.state == "attente" && !st.message.is_empty()) {
+                out.push(json!({ "level": "critical", "text": format!("Flux « {} » hors ligne : {}", st.name, st.message), "link": "diffusion" }));
+            }
+        }
+        // Émissions des prochaines 48 h qui ne trouvent pas leur fichier
+        for f in planner::forecast(&a, 2).into_iter().filter(|f| !f.ok) {
+            let Ok(when) = chrono::NaiveDateTime::parse_from_str(&format!("{} {}", f.date, f.time), "%Y-%m-%d %H:%M") else { continue };
+            if when < now {
+                continue;
+            }
+            let soon = when - now < chrono::Duration::hours(2);
+            let day = if when.date() == now.date() { "aujourd'hui".to_string() } else { "demain".to_string() };
+            out.push(json!({
+                "level": if soon { "critical" } else { "warn" },
+                "text": format!("« {} » {day} à {} : {}", f.name, f.time, f.reason),
+                "link": "programmation?t=verification",
+            }));
+        }
+        // Sources distantes en erreur
+        for d in a.db.doc_list(K_SOURCES).unwrap_or_default() {
+            if d["origin"].as_str() == Some("folder") {
+                continue;
+            }
+            let id = d["id"].as_str().unwrap_or("");
+            if let Some(st) = a.db.kv_get(&format!("remote:{id}")).and_then(|v| serde_json::from_str::<Value>(&v).ok()) {
+                if st["ok"] == json!(false) {
+                    out.push(json!({ "level": "warn", "text": format!("Source « {} » : {}", d["name"].as_str().unwrap_or(""), st["message"].as_str().unwrap_or("")), "link": "programmation?t=sources" }));
+                }
+            }
+        }
+        let missing: i64 = a.db.with(|c| c.query_row("SELECT COUNT(*) FROM tracks WHERE missing=1", [], |r| r.get(0))).unwrap_or(0);
+        if missing > 0 {
+            out.push(json!({ "level": "info", "text": format!("{missing} fichier(s) introuvable(s) dans la bibliothèque"), "link": "bibliotheque" }));
+        }
+        let up = crate::update::state(&a);
+        if up.available {
+            out.push(json!({ "level": "info", "text": format!("Ondaria {} est disponible", up.latest), "link": "reglages?t=majs" }));
+        }
+        out.sort_by_key(|x| match x["level"].as_str() { Some("critical") => 0, Some("warn") => 1, _ => 2 });
+        json!(out)
+    })
+    .await;
+    Ok(Json(v))
+}
+
+// ------------------------------------------------------------------ Pré-écoute
+
+/// Où sortent les essais : sur une carte à part (sûr), ou risquent-ils de
+/// passer à l'antenne (même carte son que l'antenne) ?
+fn cue_check(app: &App) -> Value {
+    use crate::audio::cue::{is_system_default, same_output};
+    let s = app.settings();
+    let air = s.output_device.clone().unwrap_or_default();
+    let cue = s.cue_device.clone().unwrap_or_default();
+    let (safe, risk, reason) = if !s.local_output {
+        (true, "", "l'antenne ne sort pas sur une carte son de cet ordinateur (diffusion Internet seulement) : personne n'entend vos essais")
+    } else if cue.is_empty() {
+        (false, "same", "aucune carte de pré-écoute choisie : vos essais sortent sur la carte son de l'ordinateur, peut-être celle de l'antenne")
+    } else if same_output(&air, &cue) {
+        (false, "same", "la pré-écoute et l'antenne sortent sur la même carte son : vos auditeurs entendraient vos essais")
+    } else if is_system_default(&air) || is_system_default(&cue) {
+        (true, "check", "cartes différentes ; vérifiez seulement que la « sortie par défaut du système » n'est pas cette même carte (bouton Bip)")
+    } else {
+        (true, "", "pré-écoute sur une carte à part : les auditeurs n'entendent pas vos essais")
+    };
+    let devices = crate::audio::cue::devices();
+    let label = |n: &str| devices.iter().find(|d| d.name == n).map(|d| d.label.clone()).unwrap_or_else(|| if n.is_empty() { "Sortie par défaut du système".into() } else { n.to_string() });
+    let cards = devices.iter().filter(|d| d.kind == "card").count();
+    json!({
+        "safe": safe, "risk": risk, "reason": reason,
+        "air": air, "air_label": label(&air), "local_output": s.local_output,
+        "cue": cue, "cue_label": if cue.is_empty() { String::new() } else { label(&cue) },
+        "cards": cards, "devices": devices, "state": app.cue.state(),
+    })
+}
+
+async fn cue_status(State(app): S) -> R {
+    let a = app.clone();
+    Ok(Json(blocking(move || cue_check(&a)).await))
+}
+
+#[derive(Deserialize)]
+struct CuePlayReq {
+    path: String,
+    /// Essayer une autre carte que celle des réglages (bouton Bip du choix)
+    #[serde(default)]
+    device: Option<String>,
+}
+
+async fn cue_play(State(app): S, me: Me, Json(r): Json<CuePlayReq>) -> R {
+    need(&me, Role::Host)?;
+    let dev = r.device.or(app.settings().cue_device).filter(|d| !d.is_empty())
+        .ok_or_else(|| ApiErr(StatusCode::BAD_REQUEST, "aucune carte de pré-écoute choisie (Réglages → Son)".into()))?;
+    let p = std::path::PathBuf::from(&r.path);
+    if !p.is_file() || !crate::audio::decoder::is_audio_file(&p) {
+        return Err(ApiErr(StatusCode::NOT_FOUND, "fichier audio introuvable".into()));
+    }
+    let a = app.clone();
+    blocking(move || a.cue.play(p, dev)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!(app.cue.state())))
+}
+
+#[derive(Deserialize)]
+struct CueBeepReq {
+    #[serde(default)]
+    device: Option<String>,
+}
+
+/// Petit carillon sur une carte : pour reconnaître à l'oreille où sort la pré-écoute.
+async fn cue_beep(State(app): S, me: Me, Json(r): Json<CueBeepReq>) -> R {
+    need(&me, Role::Host)?;
+    let dev = r.device.or(app.settings().cue_device).filter(|d| !d.is_empty())
+        .ok_or_else(|| ApiErr(StatusCode::BAD_REQUEST, "choisissez d'abord une carte".into()))?;
+    let a = app.clone();
+    blocking(move || -> anyhow::Result<()> {
+        let p = a.data_dir.join("studio").join(".apercus").join("bip-preecoute.wav");
+        if !p.exists() {
+            crate::studio::write_wav(&p, &crate::audio::synth::effect("ding"))?;
+        }
+        a.cue.play(p, dev)
+    })
+    .await
+    .map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    ok()
+}
+
+async fn cue_stop(State(app): S) -> R {
+    app.cue.stop();
+    ok()
 }
 
 // ------------------------------------------------------------------ Mises à jour

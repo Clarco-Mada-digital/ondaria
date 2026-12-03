@@ -17,6 +17,10 @@
   import Settings from './pages/Settings.svelte';
   import Log from './pages/Log.svelte';
   import Studio from './pages/Studio.svelte';
+  import CueAsk from './components/CueAsk.svelte';
+  import Notifications from './components/Notifications.svelte';
+  import { notes, loadNotes, loadAttention, incoming, markRead, badgeCount, askSystemNotifications } from './lib/notify.svelte.js';
+  import { hooks, closeToast } from './lib/api.svelte.js';
   import { fmtDur, fmtTime } from './lib/util.js';
 
   const NAV = [
@@ -83,6 +87,11 @@
     });
   }
   let micHeld = null;
+  $effect(() => {
+    const n = badgeCount();
+    const base = (live.status?.station?.name || 'Ondaria');
+    document.title = n ? `(${n}) ${base}` : base;
+  });
   const desktop = typeof window !== 'undefined' && !!window.ondariaDesktop;
 
   function readRoute() {
@@ -112,6 +121,12 @@
       ready = true;
       loadUpdate();
       setInterval(loadUpdate, 3600 * 1000);
+      // Notifications : historique, urgences, et « à vérifier » recalculé chaque minute
+      hooks.notice = incoming;
+      loadNotes();
+      loadAttention();
+      setInterval(loadAttention, 60 * 1000);
+      askSystemNotifications();
       // Premier lancement : le guide s'ouvre tout seul
       if (!localStorage.getItem('ondaria.guide.vu')) {
         guideOpen = true;
@@ -281,6 +296,10 @@
           {/if}
         </div>
         <div class="row chips">
+          <button class="bell" class:has={badgeCount() > 0} class:crit={notes.urgent.length || notes.attention.some((a) => a.level === 'critical')}
+            onclick={() => (notes.open = true)} title="Notifications" aria-label="Notifications">
+            <Icon name="bell" size={16} />{#if badgeCount() > 0}<span class="count">{badgeCount()}</span>{/if}
+          </button>
           <span class="chip" class:ok={live.connected} class:err={!live.connected} title="Liaison avec le moteur">
             <span class="dot"></span>{live.connected ? 'Studio' : 'Reconnexion…'}
           </span>
@@ -308,6 +327,14 @@
           <span class="num clock">{fmtTime(clock, true)}</span>
         </div>
       </header>
+      {#each notes.urgent as u (u.text)}
+        <div class="urgent" role="alert">
+          <Icon name="warn" size={17} />
+          <span class="grow small"><b>Urgent</b> · {u.text}{#if u.ids.length > 1}&nbsp;<b>×{u.ids.length}</b>{/if}</span>
+          {#if u.link}<a class="btn small" href={'#/' + u.link} onclick={() => markRead(u.ids)}>Voir</a>{/if}
+          <button class="small" onclick={() => markRead(u.ids)}>J’ai vu</button>
+        </div>
+      {/each}
       {#if savedFile.path}
         <div class="saved-bar" role="status">
           <Icon name="check" size={15} />
@@ -330,6 +357,8 @@
       </section>
     </main>
   </div>
+  <CueAsk />
+  <Notifications />
   {#if paletteOpen}<Palette onclose={() => (paletteOpen = false)} {go} nav={NAV} openGuide={() => (guideOpen = true)} />{/if}
   {#if guideOpen}<Guide onclose={() => (guideOpen = false)} {go} />{/if}
   {#if helpOpen}<ShortcutsHelp onclose={() => (helpOpen = false)} {go} />{/if}
@@ -353,7 +382,10 @@
 
 <div class="toasts">
   {#each toasts.items as t (t.id)}
-    <div class="toast {t.kind}">{t.text}</div>
+    <div class="toast {t.kind}" class:sticky={t.sticky}>
+      <span class="grow">{t.text}</span>
+      {#if t.sticky}<button class="ghost icon" onclick={() => closeToast(t.id)} aria-label="Fermer"><Icon name="x" size={13} /></button>{/if}
+    </div>
   {/each}
 </div>
 
@@ -421,6 +453,15 @@
   .toast { background: var(--bg-3); border: 1px solid var(--line); border-left: 3px solid var(--ok); padding: 10px 14px; border-radius: var(--radius);
     box-shadow: 0 10px 30px rgba(0,0,0,.35); font-size: .9rem; white-space: pre-line; animation: slide .2s ease-out; }
   .toast.err { border-left-color: var(--err); }
+  .toast { display: flex; gap: 8px; align-items: flex-start; }
+  .toast.warn { border-left-color: var(--warn); }
+  .toast.sticky { border-color: var(--warn); }
+  .bell { position: relative; padding: 4px 10px; border-radius: 999px; }
+  .bell.has { border-color: var(--warn); color: var(--warn); }
+  .bell.crit { border-color: var(--err); color: var(--err); animation: pulse 1.2s infinite; }
+  .bell .count { position: absolute; top: -6px; right: -6px; min-width: 18px; height: 18px; border-radius: 9px; background: var(--err); color: #fff; font-size: .68rem; font-weight: 700; display: grid; place-items: center; padding: 0 4px; }
+  .urgent { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: color-mix(in srgb, var(--err) 18%, var(--bg)); border-bottom: 1px solid var(--err); color: var(--ink); }
+  .urgent :global(svg) { color: var(--err); flex: none; }
   .toast.info { border-left-color: var(--accent); }
   @keyframes slide { from { transform: translateY(8px); opacity: 0; } }
   /* Téléphone et tablette en portrait : menu en bas de l'écran */

@@ -8,6 +8,7 @@
   import Icon from '../components/Icon.svelte';
   import FilePicker from '../components/FilePicker.svelte';
   import Modal from '../components/Modal.svelte';
+  import { preview } from '../lib/cue.svelte.js';
 
   const fromHash = () => new URLSearchParams(location.hash.split('?')[1] || '').get('t');
   let tab = $state(fromHash() || 'creations');
@@ -30,7 +31,10 @@
   let audioSrc = $state('');
   let audioEl = $state(null);
   const fileUrl = (p) => `/api/studio/fichier?path=${encodeURIComponent(p)}&token=${encodeURIComponent(getToken())}&t=${Date.now()}`;
-  function play(p) {
+  // Écoute d'un essai : carte de pré-écoute si possible, jamais à l'antenne sans prévenir
+  async function play(p) {
+    const where = await preview(p);
+    if (where !== 'browser') { audioSrc = ''; return; }
     audioSrc = fileUrl(p);
     setTimeout(() => audioEl?.play().catch(() => {}), 50);
   }

@@ -49,6 +49,8 @@ pub struct Settings {
     pub automation: bool,
     pub local_output: bool,
     pub output_device: Option<String>,
+    /// Carte son de pré-écoute (essais du Studio…) : vide = pas de pré-écoute séparée.
+    pub cue_device: Option<String>,
     pub scan_interval_min: u32,
     pub backup_keep_days: u32,
     /// Rythme par défaut des sources distantes, en minutes (0 = automatique,
@@ -87,6 +89,7 @@ impl Default for Settings {
             automation: true,
             local_output: true,
             output_device: None,
+            cue_device: None,
             scan_interval_min: 10,
             backup_keep_days: 14,
             remote_refresh_min: 0,
