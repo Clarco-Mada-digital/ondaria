@@ -1213,7 +1213,7 @@ async fn source_preview(State(app): S, AxPath(id): AxPath<String>, Query(q): Que
         let events: Vec<crate::models::Event> = a.db.doc_list_typed(crate::models::K_EVENTS);
         let mine: Vec<&crate::models::Event> = events
             .iter()
-            .filter(|e| e.enabled && matches!(&e.action, crate::models::EventAction::Source { source } if *source == src.id))
+            .filter(|e| e.enabled && matches!(&e.action, crate::models::EventAction::Source { source, rerun_days: 0 } if *source == src.id))
             .collect();
         let plays_on = |d: chrono::NaiveDate| -> usize {
             if mine.is_empty() {
@@ -1222,7 +1222,7 @@ async fn source_preview(State(app): S, AxPath(id): AxPath<String>, Query(q): Que
             let hm = now.format("%H:%M").to_string();
             mine.iter()
                 .filter(|e| planner::occurs_on(e, d))
-                .flat_map(|e| e.times.iter())
+                .flat_map(|e| e.times_on(d).iter())
                 .filter(|t| d != now.date() || t.as_str() >= hm.as_str())
                 .count()
         };

@@ -329,7 +329,10 @@ pub fn refresh(app: &App, s: &Source) -> Result<usize> {
             // déjà passés, sont effacés ; yt-dlp se souvient qu'ils ont été
             // récupérés et ne les retélécharge pas).
             let links = s.urls.iter().filter(|u| !u.trim().is_empty()).count().max(1);
-            prune(app, &dir, s.rss_keep.max(1) as usize * links, &[]);
+            // Playlist parcourue ou tirée au hasard : une vieille chanson juste
+            // téléchargée est la plus « neuve » du cache (on trie par arrivée).
+            let by_arrival = s.urls.iter().any(|u| crate::links::order_for(s, u) != "recent");
+            prune(app, &dir, s.rss_keep.max(1) as usize * links, &[], by_arrival);
             if !errors.is_empty() {
                 anyhow::bail!("{}", errors.join(" ; "));
             }
@@ -356,7 +359,7 @@ pub fn refresh(app: &App, s: &Source) -> Result<usize> {
                 }
             }
             // Ménage : on garde les épisodes du flux + quelques anciens
-            prune(app, &dir, keep * 2, &wanted);
+            prune(app, &dir, keep * 2, &wanted, false);
         }
     }
     if new > 0 {
@@ -367,7 +370,7 @@ pub fn refresh(app: &App, s: &Source) -> Result<usize> {
 
 /// Garde au plus `max` fichiers dans un dossier de cache : les plus anciens
 /// (date en tête du nom, sinon date d'arrivée) sont effacés, sauf `protect`.
-fn prune(app: &App, dir: &Path, max: usize, protect: &[String]) {
+fn prune(app: &App, dir: &Path, max: usize, protect: &[String], by_arrival: bool) {
     let mut files = crate::rules::list_files(dir, false);
     if files.len() <= max {
         return;
@@ -381,7 +384,11 @@ fn prune(app: &App, dir: &Path, max: usize, protect: &[String]) {
     let day = |p: &std::path::PathBuf| {
         date(p).unwrap_or_else(|| chrono::DateTime::<chrono::Local>::from(arrived(p)).date_naive())
     };
-    files.sort_by_key(|p| (day(p), arrived(p)));
+    if by_arrival {
+        files.sort_by_key(arrived);
+    } else {
+        files.sort_by_key(|p| (day(p), arrived(p)));
+    }
     let extra = files.len() - max;
     for p in files.into_iter().filter(|p| !protect.contains(&name(p))).take(extra) {
         tracing::info!("cache : suppression de {}", p.display());

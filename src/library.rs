@@ -346,7 +346,8 @@ pub fn scan_all(db: &Db) -> Result<ScanReport> {
 }
 
 /// Analyse en tâche de fond, un fichier à la fois, à faible priorité.
-pub fn start_analyzer(db: Db, wake: Arc<AtomicBool>) {
+/// `on_done` : prévenu à la fin de chaque analyse (le moteur met à jour la file).
+pub fn start_analyzer(db: Db, wake: Arc<AtomicBool>, on_done: impl Fn(i64, &decoder::Analysis) + Send + 'static) {
     std::thread::Builder::new()
         .name("ondaria-analyse".into())
         .spawn(move || loop {
@@ -378,6 +379,7 @@ pub fn start_analyzer(db: Db, wake: Arc<AtomicBool>) {
                             params![id, a.duration, a.cue_in, a.cue_out, a.mix_point, a.loudness, peaks],
                         )
                     });
+                    on_done(id, &a);
                 }
                 Err(e) => {
                     tracing::warn!("analyse impossible {path} : {e}");

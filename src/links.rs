@@ -92,6 +92,15 @@ fn archive_ids(dir: &Path) -> HashSet<String> {
         .collect()
 }
 
+/// Oublie qu'on a téléchargé ces vidéos (pour reparcourir une playlist).
+fn forget_archived(dir: &Path, ids: &[String]) {
+    let p = dir.join(".deja-telecharges.txt");
+    let Ok(txt) = std::fs::read_to_string(&p) else { return };
+    let ids: HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
+    let keep: Vec<&str> = txt.lines().filter(|l| !l.split_whitespace().nth(1).is_some_and(|id| ids.contains(id))).collect();
+    let _ = std::fs::write(&p, keep.join("\n") + if keep.is_empty() { "" } else { "\n" });
+}
+
 /// Une chaîne YouTube sans onglet → l'onglet « Vidéos » (sinon on obtient la liste des onglets).
 pub fn normalize_url(url: &str) -> String {
     let u = url.trim().trim_end_matches('/');
@@ -153,15 +162,41 @@ pub fn check_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+/// Une playlist (et pas une chaîne) : son contenu ne change pas, ou peu.
+pub fn is_playlist(url: &str) -> bool {
+    url.contains("list=") || url.contains("/playlist") || url.contains("/sets/")
+}
+
+/// Ordre de recherche effectif pour ce lien (voir `Source::link_order`).
+pub fn order_for(s: &Source, url: &str) -> &'static str {
+    match s.link_order.as_str() {
+        "recent" => "recent",
+        "walk" => "walk",
+        "random" => "random",
+        "oldest" => "oldest",
+        _ if is_playlist(url) => "walk",
+        _ => "recent",
+    }
+}
+
+/// Liste complète au-delà de laquelle on ne lit pas (une seule requête rapide).
+const FULL_LIST_MAX: u32 = 3000;
+
 /// Examine un lien. `test` : on montre tout (y compris ce qui a déjà été refusé).
 pub fn scan(data_dir: &Path, s: &Source, url: &str, dir: &Path, test: bool) -> Result<Vec<Candidate>> {
     check_url(url)?;
     let url = normalize_url(url);
-    let n = s.link_scan.clamp(1, 200);
+    let order = order_for(s, &url);
+    // « Les plus récentes » : on examine les N premières de la page.
+    // Autres modes : toute la liste, et on prend N vidéos pas encore récupérées
+    // (pas plus que ce que le cache garde : sinon elles seraient aussitôt effacées).
+    let full = order != "recent";
+    let n = if full { s.link_scan.clamp(1, 200).min(s.rss_keep.max(1)) } else { s.link_scan.clamp(1, 200) };
     let today = Local::now().date_naive();
     // 1. liste rapide
+    let end = if full { FULL_LIST_MAX } else { n };
     let out = ytdlp(data_dir, &url)?
-        .args(["--flat-playlist", "-J", "--playlist-end", &n.to_string(), "--"])
+        .args(["--flat-playlist", "-J", "--playlist-end", &end.to_string(), "--"])
         .arg(&url)
         .output()
         .context("lancement de yt-dlp")?;
@@ -169,17 +204,39 @@ pub fn scan(data_dir: &Path, s: &Source, url: &str, dir: &Path, test: bool) -> R
         anyhow::bail!("{}", ytdlp_error(&out.stderr));
     }
     let v: Value = serde_json::from_slice(&out.stdout).context("réponse illisible de yt-dlp")?;
-    let entries: Vec<Value> = match v["entries"].as_array() {
+    let mut entries: Vec<Value> = match v["entries"].as_array() {
         Some(e) => e.clone(),
         None => vec![v.clone()], // une seule vidéo
     };
-    let archived = archive_ids(dir);
+    match order {
+        "oldest" => entries.reverse(),
+        "random" => {
+            for i in (1..entries.len()).rev() {
+                entries.swap(i, (crate::rules::rand_u64() % (i as u64 + 1)) as usize);
+            }
+        }
+        _ => {}
+    }
+    let mut archived = archive_ids(dir);
+    // Toute la liste a déjà été prise : on recommence au début (si demandé).
+    if full && !test && s.link_loop {
+        let ids: Vec<String> = entries.iter().filter_map(|e| e["id"].as_str().map(String::from)).collect();
+        if !ids.is_empty() && ids.iter().all(|id| archived.contains(id)) {
+            tracing::info!("liens : toute la liste {url} a été prise, on recommence");
+            forget_archived(dir, &ids);
+            archived = archive_ids(dir);
+        }
+    }
     let key = filter_key(s);
     let mut rejected = load_rejected(dir, &key);
     let title_only = !matches!(s.link_search_in.as_str(), "title_desc" | "all");
     let mut list: Vec<Candidate> = vec![];
     let mut to_detail: Vec<String> = vec![];
-    for e in entries.iter().take(n as usize) {
+    let mut already = 0usize;
+    for e in entries.iter().take(if full { usize::MAX } else { n as usize }) {
+        if full && to_detail.len() >= n as usize {
+            break;
+        }
         let id = e["id"].as_str().unwrap_or("").to_string();
         if id.is_empty() {
             continue;
@@ -190,6 +247,10 @@ pub fn scan(data_dir: &Path, s: &Source, url: &str, dir: &Path, test: bool) -> R
         });
         let mut c = Candidate { id: id.clone(), title: title.clone(), date: None, url: link.clone(), take: false, reason: String::new() };
         if archived.contains(&id) {
+            if full {
+                already += 1; // (une longue playlist : on ne liste pas tout ce qui est déjà pris)
+                continue;
+            }
             if test {
                 c.reason = "déjà téléchargée".into();
                 list.push(c);
@@ -265,6 +326,15 @@ pub fn scan(data_dir: &Path, s: &Source, url: &str, dir: &Path, test: bool) -> R
             c.reason = "inaccessible (privée, réservée aux membres…)".into();
         }
     }
+    if full && test && already > 0 {
+        let left = entries.len().saturating_sub(already);
+        let what = if left == 0 {
+            if s.link_loop { "toute la liste a déjà été prise : on recommencera au début".to_string() } else { "toute la liste a déjà été prise : plus rien de nouveau".to_string() }
+        } else {
+            format!("{already} déjà prise(s) sur {}, il en reste {left}", entries.len())
+        };
+        list.insert(0, Candidate { id: String::new(), title: what, date: None, url: url.clone(), take: false, reason: String::new() });
+    }
     if !test {
         rejected.ids.truncate(2000);
         let _ = std::fs::write(dir.join(".ecartees.json"), serde_json::to_string(&rejected).unwrap_or_default());
@@ -281,7 +351,9 @@ pub fn fetch(data_dir: &Path, s: &Source, url: &str, dir: &Path) -> Result<usize
         let date = c.date.clone().unwrap_or_else(|| Local::now().date_naive().to_string());
         let before = crate::rules::list_files(dir, false).len();
         let mut cmd = ytdlp(data_dir, &c.url)?;
+        // (--no-mtime : la date du fichier = son arrivée, pour le ménage du cache)
         cmd.arg("--no-progress")
+            .arg("--no-mtime")
             .args(["--download-archive", &dir.join(".deja-telecharges.txt").to_string_lossy()])
             .args(["-o", &dir.join(format!("{date} - %(title).90B.%(ext)s")).to_string_lossy()]);
         if crate::tools::which("ffmpeg").is_some() {
@@ -308,6 +380,23 @@ pub fn fetch(data_dir: &Path, s: &Source, url: &str, dir: &Path) -> Result<usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlists_parcourues() {
+        let s = Source::default();
+        assert_eq!(order_for(&s, "https://www.youtube.com/playlist?list=PL123"), "walk");
+        assert_eq!(order_for(&s, "https://www.youtube.com/@MaChaine"), "recent");
+        let s = Source { link_order: "random".into(), ..Default::default() };
+        assert_eq!(order_for(&s, "https://www.youtube.com/@MaChaine"), "random");
+        assert!(Source::default().link_loop, "recommencer par défaut");
+        // recommencer : on oublie les vidéos de cette liste, pas celles des autres liens
+        let dir = std::env::temp_dir().join(format!("ondaria-liens-{}", crate::rules::rand_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".deja-telecharges.txt"), "youtube a1\nyoutube a2\nyoutube b1\n").unwrap();
+        forget_archived(&dir, &["a1".into(), "a2".into()]);
+        assert_eq!(archive_ids(&dir), HashSet::from(["b1".to_string()]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
     #[test]
     fn filtres() {
         let mut s = Source { link_include: "Journal, flash".into(), link_exclude: "bande-annonce".into(), ..Default::default() };

@@ -499,6 +499,13 @@ pub struct Source {
     pub check_until: String,
     /// Une seule publication par jour : dès qu'elle est là, plus de vérification avant demain.
     pub one_per_day: bool,
+    /// Où chercher dans la liste d'un lien : « recent » (les premières de la
+    /// page), « walk » (toute la liste, les suivantes pas encore prises),
+    /// « random » (n'importe où), « oldest » (depuis la fin). Vide = automatique :
+    /// « walk » pour une playlist, « recent » sinon.
+    pub link_order: String,
+    /// Toute la liste a été prise : on recommence (sinon, plus rien de neuf).
+    pub link_loop: bool,
     /// Catégorie des fichiers de la source dans la bibliothèque (vide = selon le type).
     pub category: String,
 }
@@ -539,6 +546,8 @@ impl Default for Source {
             check_from: String::new(),
             check_until: String::new(),
             one_per_day: false,
+            link_order: String::new(),
+            link_loop: true,
             category: String::new(),
         }
     }
@@ -679,6 +688,10 @@ pub struct Event {
     pub until: Option<String>,
     /// Heures de déclenchement « HH:MM ».
     pub times: Vec<String>,
+    /// Heures différentes selon le jour (0 = lundi) : si rempli, remplace `times`.
+    /// Un jour absent (ou sans heure) : pas de diffusion ce jour-là.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub day_times: std::collections::BTreeMap<u8, Vec<String>>,
     pub start: StartMode,
     pub action: EventAction,
     /// Jingle d'habillage avant/après.
@@ -698,8 +711,9 @@ impl Default for Event {
             from: None,
             until: None,
             times: vec!["18:00".into()],
+            day_times: Default::default(),
             start: StartMode::Hard,
-            action: EventAction::Source { source: String::new() },
+            action: EventAction::Source { source: String::new(), rerun_days: 0 },
             intro: String::new(),
             outro: String::new(),
         }
@@ -709,7 +723,13 @@ impl Default for Event {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventAction {
-    Source { source: String },
+    Source {
+        source: String,
+        /// Rediffusion : rejoue le dernier épisode (fichier daté des N derniers
+        /// jours, ou dernier fichier diffusé) sans avancer. 0 = première diffusion.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        rerun_days: u32,
+    },
     File { path: String },
     Category { category: String, #[serde(default = "one")] count: u32 },
     SpotBreak,
@@ -739,6 +759,21 @@ pub enum EventAction {
         #[serde(default)]
         folder: String,
     },
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+impl Event {
+    /// Heures de diffusion de ce jour-là.
+    pub fn times_on(&self, d: chrono::NaiveDate) -> &[String] {
+        use chrono::Datelike;
+        if self.day_times.is_empty() {
+            return &self.times;
+        }
+        self.day_times.get(&(d.weekday().num_days_from_monday() as u8)).map(|v| v.as_slice()).unwrap_or(&[])
+    }
 }
 
 fn sixty() -> u32 {
@@ -933,5 +968,22 @@ mod tests_clock {
         assert!(!weekend.allows(at(1, 9)) && weekend.allows(at(5, 9)));
         let noel = ItemWhen { date_from: "2026-12-20".into(), date_until: "2026-12-26".into(), ..Default::default() };
         assert!(!noel.allows(at(1, 9)) && noel.allows(at(24, 9)) && noel.allows(at(26, 23)));
+    }
+
+    #[test]
+    fn heures_selon_le_jour() {
+        // ancienne automatisation : mêmes heures tous les jours, relue et réécrite à l'identique
+        let e: Event = serde_json::from_str(r#"{"id":"e","times":["07:00"],"action":{"type":"source","source":"s"}}"#).unwrap();
+        let mardi = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        assert_eq!(e.times_on(mardi), ["07:00"]);
+        let js = serde_json::to_string(&e).unwrap();
+        assert!(!js.contains("day_times") && !js.contains("rerun_days"));
+        // lundi 18:00, jeudi 10:00 et 20:00
+        let e: Event = serde_json::from_str(r#"{"id":"e","times":[],"day_times":{"0":["18:00"],"3":["10:00","20:00"]}}"#).unwrap();
+        let lundi = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let jeudi = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        assert_eq!(e.times_on(lundi), ["18:00"]);
+        assert_eq!(e.times_on(jeudi), ["10:00", "20:00"]);
+        assert!(e.times_on(mardi).is_empty());
     }
 }

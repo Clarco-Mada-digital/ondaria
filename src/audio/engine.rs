@@ -43,6 +43,9 @@ pub struct QueueItem {
     pub no_crossfade: bool,
     /// Heure de début prévue (horodatage ms), calculée pour l'affichage.
     pub eta: i64,
+    /// Durée encore estimée (fichier pas encore analysé) : on joue jusqu'à la
+    /// vraie fin du fichier, sans couper à la durée annoncée.
+    pub estimated: bool,
 }
 
 impl QueueItem {
@@ -87,6 +90,8 @@ pub enum Cmd {
     SetMasterGain(f32),
     SetCrossfade(f32),
     Resume { item: QueueItem, pos: f64 },
+    /// L'analyse d'un titre est terminée : vraies durée et points de calage.
+    Refresh { track_id: i64, duration: f64, cue_in: f64, cue_out: f64, mix_point: f64 },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -253,7 +258,7 @@ impl Deck {
         if self.env_target <= 0.0 && env <= 0.0001 {
             alive = false;
         }
-        if end > 0.5 && self.pos() >= end && !self.looping {
+        if end > 0.5 && self.pos() >= end && !self.looping && !self.item.estimated {
             alive = false;
         }
         if !alive {
@@ -291,6 +296,9 @@ pub struct Engine {
     mic: Arc<MicShared>,
     mic_env: f32,
     mic_buf: Vec<f32>,
+    /// Élément de la file en cours d'ouverture (pré-chargement) : s'il fait
+    /// planter le décodeur, il est retiré de la file.
+    opening: Option<QueueItem>,
 }
 
 fn now_ms() -> i64 {
@@ -330,6 +338,7 @@ pub fn start(rate: u32, crossfade: f32, master_db: f32) -> EngineHandle {
         mic: mic.clone(),
         mic_env: 0.0,
         mic_buf: vec![0.0; CHUNK * 2],
+        opening: None,
     };
     std::thread::Builder::new()
         .name("ondaria-moteur".into())
@@ -347,7 +356,9 @@ impl Engine {
         let mut last_snap = Instant::now();
         loop {
             while let Ok(c) = self.rx.try_recv() {
-                self.handle(c);
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle(c))).is_err() {
+                    self.recover();
+                }
             }
             let ahead = frames as f64 / self.rate as f64 - t0.elapsed().as_secs_f64();
             if ahead > 0.12 {
@@ -359,7 +370,10 @@ impl Engine {
                 t0 = Instant::now();
                 frames = 0;
             }
-            self.produce(&mut mix, &mut tmp);
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.produce(&mut mix, &mut tmp))).is_err() {
+                mix.fill(0.0);
+                self.recover();
+            }
             frames += CHUNK as u64;
             self.broadcast(&mix);
             if last_snap.elapsed() >= Duration::from_millis(100) {
@@ -367,6 +381,44 @@ impl Engine {
                 last_snap = Instant::now();
             }
         }
+    }
+
+    /// Après une erreur fatale pendant la lecture (fichier abîmé qui fait planter
+    /// le décodeur…) : on écarte les platines en cours et l'antenne repart sur la
+    /// suite de la file, au lieu de rester figée jusqu'au redémarrage.
+    /// Ouvre un fichier en retenant lequel : s'il fait planter le décodeur, on sait qui écarter.
+    fn open_deck(&mut self, item: &QueueItem) -> anyhow::Result<Deck> {
+        self.opening = Some(item.clone());
+        let d = Deck::open(item.clone(), self.rate);
+        self.opening = None;
+        d
+    }
+
+    fn recover(&mut self) {
+        // Plantage à l'ouverture d'un fichier : on l'écarte (et le retire de la
+        // file s'il y est encore), ce qui joue déjà continue.
+        if let Some(it) = self.opening.take() {
+            tracing::error!("moteur audio : {} fait planter le décodeur, fichier écarté", it.path);
+            self.emit(EngineEvent::Error { path: it.path.clone(), message: "fichier illisible, écarté".into() });
+            self.queue.retain(|q| q.uid != it.uid);
+            self.preload = None;
+            return;
+        }
+        // Plantage pendant la lecture : on écarte les platines, la file continue.
+        let culprit = self.current.as_ref().map(|d| d.item.clone());
+        tracing::error!("moteur audio : erreur pendant la lecture de {} — passage à la suite", culprit.as_ref().map(|i| i.path.as_str()).unwrap_or("?"));
+        if let Some(it) = culprit {
+            self.emit(EngineEvent::Error { path: it.path.clone(), message: "erreur pendant la lecture, fichier écarté".into() });
+            self.emit(EngineEvent::Ended { item: it, at: now_ms(), played: 0.0 });
+        }
+        self.current = None;
+        self.preload = None;
+        self.fading.clear();
+        self.overlays.clear();
+        self.bed = None;
+        self.hold = 1.0;
+        self.hold_target = 1.0;
+        self.bed_paused = false;
     }
 
     fn emit(&self, e: EngineEvent) {
@@ -418,7 +470,7 @@ impl Engine {
                     self.bed_paused = false;
                 }
             }
-            Cmd::Bed { item, fade_in, pause_program, duck_db } => match Deck::open(item.clone(), self.rate) {
+            Cmd::Bed { item, fade_in, pause_program, duck_db } => match self.open_deck(&item) {
                 Ok(mut d) => {
                     if let Some(mut old) = self.bed.take() {
                         old.looping = false;
@@ -473,7 +525,7 @@ impl Engine {
                 self.queue.clear();
                 self.preload = None;
             }
-            Cmd::Overlay { item, duck_db } => match Deck::open(item.clone(), self.rate) {
+            Cmd::Overlay { item, duck_db } => match self.open_deck(&item) {
                 Ok(mut d) => {
                     d.duck = duck_db;
                     d.started = true;
@@ -492,9 +544,33 @@ impl Engine {
                 self.master = 10f32.powf(db / 20.0);
             }
             Cmd::SetCrossfade(s) => self.crossfade = s.clamp(0.0, 20.0),
+            Cmd::Refresh { track_id, duration, cue_in, cue_out, mix_point } => {
+                let fix = |it: &mut QueueItem, started: bool| {
+                    if it.track_id == Some(track_id) {
+                        it.duration = duration;
+                        it.cue_out = cue_out;
+                        it.mix_point = mix_point;
+                        // déjà commencé : on ne revient pas en arrière
+                        if !started {
+                            it.cue_in = cue_in;
+                        }
+                        it.estimated = false;
+                    }
+                };
+                for q in self.queue.iter_mut() {
+                    fix(q, false);
+                }
+                if let Some(d) = self.current.as_mut() {
+                    fix(&mut d.item, true);
+                }
+                // (le pré-chargé a déjà sauté au début : on le rouvrira)
+                if self.preload.as_ref().is_some_and(|p| p.item.track_id == Some(track_id)) {
+                    self.preload = None;
+                }
+            }
             Cmd::Resume { item, pos } => {
                 if self.current.is_none() {
-                    if let Ok(mut d) = Deck::open(item.clone(), self.rate) {
+                    if let Ok(mut d) = self.open_deck(&item) {
                         let _ = d.dec.seek(pos);
                         d.env = 0.0;
                         d.fade_to(1.0, 1.0, self.rate);
@@ -519,7 +595,7 @@ impl Engine {
             }
         }
         while let Some(item) = self.queue.pop_front() {
-            match Deck::open(item.clone(), self.rate) {
+            match self.open_deck(&item) {
                 Ok(d) => return Some(d),
                 Err(e) => {
                     tracing::warn!("lecture impossible de {} : {e}", item.path);
@@ -588,13 +664,14 @@ impl Engine {
                     }
                 };
                 let at = cur.item.mix_at() - overlap;
-                if !self.queue.is_empty() && pos >= at && cur.item.mix_at() > 0.5 {
+                // (durée encore estimée : on attend la vraie fin du fichier)
+                if !self.queue.is_empty() && pos >= at && cur.item.mix_at() > 0.5 && !cur.item.estimated {
                     trigger = true;
                 }
                 // Pré-chargement du suivant 8 s avant
                 if self.preload.is_none() && pos >= at - 8.0 {
                     if let Some(next) = self.queue.front().cloned() {
-                        match Deck::open(next.clone(), self.rate) {
+                        match self.open_deck(&next) {
                             Ok(d) => self.preload = Some(d),
                             Err(e) => {
                                 self.queue.pop_front();

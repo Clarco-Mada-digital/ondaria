@@ -12,6 +12,7 @@ export function fmtDur(s, withHours = false) {
 
 export function fmtTime(ms, secs = false) {
   const d = new Date(ms);
+  if (ms == null || isNaN(d.getTime())) return '–:––';
   const p = (n) => String(n).padStart(2, '0');
   return `${p(d.getHours())}:${p(d.getMinutes())}${secs ? ':' + p(d.getSeconds()) : ''}`;
 }
@@ -34,6 +35,9 @@ export function since(ms) {
 
 export const DAYS = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
 export const DAYS_LONG = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
+
+/** Heures d'une automatisation pour un jour (0 = lundi) : propres au jour si « heures selon le jour ». */
+export const timesOn = (e, d) => (e.day_times && Object.keys(e.day_times).length ? e.day_times[d] || [] : e.times);
 
 export const KIND_LABEL = {
   music: 'Musique',

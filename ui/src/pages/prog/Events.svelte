@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { docs, post, act, duplicateDoc } from '../../lib/api.svelte.js';
   import { on } from '../../lib/features.svelte.js';
-  import { DAYS, PALETTE, basename, clone } from '../../lib/util.js';
+  import { DAYS, DAYS_LONG, PALETTE, basename, clone } from '../../lib/util.js';
   import Icon from '../../components/Icon.svelte';
   import FilePicker from '../../components/FilePicker.svelte';
 
@@ -15,6 +15,9 @@
   let newDate = $state('');
   let picking = $state(null); // 'file' | 'intro' | 'outro'
   let dirty = $state(false);
+  // Heures différentes selon le jour (ex. lundi 18:00, jeudi 10:00)
+  let perDay = $state(false);
+  let dayNew = $state({});
 
   const ACTIONS = [
     { id: 'source', label: 'Diffuser une source', hint: 'Le fichier est choisi par la règle de la source (date, numéro, hasard…)' },
@@ -41,19 +44,60 @@
   onMount(load);
 
   function create() {
-    sel = { name: 'Nouvelle émission', enabled: true, color: PALETTE[events.length % PALETTE.length], days: [], dates: [], from: null, until: null, times: ['18:00'], start: 'hard', action: { type: 'source', source: sources[0]?.id || '' }, intro: '', outro: '' };
+    perDay = false;
+    dayNew = {};
+    sel = { day_times: {}, name: 'Nouvelle émission', enabled: true, color: PALETTE[events.length % PALETTE.length], days: [], dates: [], from: null, until: null, times: ['18:00'], start: 'hard', action: { type: 'source', source: sources[0]?.id || '' }, intro: '', outro: '' };
     dirty = true;
   }
   function select(e) {
     sel = clone(e);
     if (sel.action.type === 'station_off' && sel.action.shutdown === undefined) sel.action.shutdown = false;
+    if (sel.action.type === 'source' && !sel.action.rerun_days) sel.action.rerun_days = 0;
+    perDay = !!sel.day_times && Object.keys(sel.day_times).length > 0;
+    if (!perDay) sel.day_times = {};
+    dayNew = {};
     dirty = false;
   }
   async function save() {
+    if (perDay) {
+      // Jours cochés = jours qui ont au moins une heure ; « times » garde toutes les heures (aperçus)
+      const dt = {};
+      for (const [d, ts] of Object.entries(sel.day_times)) if (ts.length) dt[d] = [...ts].sort();
+      sel.day_times = dt;
+      sel.days = Object.keys(dt).map(Number).sort();
+      sel.times = [...new Set(Object.values(dt).flat())].sort();
+    } else {
+      sel.day_times = {};
+    }
     const saved = await act(() => docs.save('events', sel), 'Émission enregistrée');
-    sel = saved;
-    dirty = false;
+    select(saved);
     load();
+  }
+  function togglePerDay() {
+    if (!perDay) {
+      const days = sel.days.length ? sel.days : [0, 1, 2, 3, 4, 5, 6];
+      sel.day_times = Object.fromEntries(days.map((d) => [d, [...sel.times]]));
+      perDay = true;
+    } else {
+      const all = Object.values(sel.day_times).flat();
+      if (all.length) sel.times = [...new Set(all)].sort();
+      const days = Object.entries(sel.day_times).filter(([, ts]) => ts.length).map(([d]) => +d).sort();
+      sel.days = days.length === 7 ? [] : days;
+      sel.day_times = {};
+      perDay = false;
+    }
+    dirty = true;
+  }
+  function addDayTime(d) {
+    const t = dayNew[d];
+    const cur = sel.day_times[d] || [];
+    if (t && !cur.includes(t)) sel.day_times[d] = [...cur, t].sort();
+    dayNew[d] = '';
+    dirty = true;
+  }
+  function removeDayTime(d, t) {
+    sel.day_times[d] = (sel.day_times[d] || []).filter((x) => x !== t);
+    dirty = true;
   }
   async function duplicate() {
     // désactivée : sinon l'émission passerait deux fois à la même heure
@@ -74,7 +118,7 @@
   }
   function setAction(type) {
     const a = { type };
-    if (type === 'source') a.source = sources[0]?.id || '';
+    if (type === 'source') { a.source = sources[0]?.id || ''; a.rerun_days = 0; }
     if (type === 'file') a.path = '';
     if (type === 'category') { a.category = cats[0]?.name || ''; a.count = 1; }
     if (type === 'clock') a.clock = clocks[0]?.id || '';
@@ -99,9 +143,14 @@
     dirty = true;
   }
   const daysText = (e) => (e.days.length === 0 && e.dates.length === 0 ? 'tous les jours' : e.days.length === 7 ? 'tous les jours' : [e.days.map((d) => DAYS[d]).join(' '), e.dates.length ? `${e.dates.length} date(s)` : ''].filter(Boolean).join(' · '));
+  const timesText = (e) => {
+    const dt = e.day_times || {};
+    if (!Object.keys(dt).length) return e.times.join(' · ');
+    return Object.entries(dt).map(([d, ts]) => `${DAYS[d]} ${ts.join(', ')}`).join(' · ');
+  };
   const actionText = (e) => {
     const a = e.action;
-    if (a.type === 'source') return '↳ ' + (sources.find((s) => s.id === a.source)?.name || 'source ?');
+    if (a.type === 'source') return '↳ ' + (a.rerun_days ? 'Rediffusion · ' : '') + (sources.find((s) => s.id === a.source)?.name || 'source ?');
     if (a.type === 'file') return '↳ ' + basename(a.path);
     if (a.type === 'category') return `↳ ${a.count}× ${a.category}`;
     if (a.type === 'relay') return `↳ Relais · ${a.minutes} min`;
@@ -121,7 +170,7 @@
           <span class="swatch" style="background:{e.color}"></span>
           <span class="grow" style="min-width:0">
             <b class="ellipsis" style="display:block">{e.name}</b>
-            <span class="small muted mono">{e.times.join(' · ')}</span> <span class="tiny muted">{daysText(e)}</span>
+            <span class="small muted mono">{timesText(e)}</span> {#if !Object.keys(e.day_times || {}).length}<span class="tiny muted">{daysText(e)}</span>{/if}
             <span class="tiny muted ellipsis" style="display:block">{actionText(e)}</span>
           </span>
         </button>
@@ -140,20 +189,35 @@
       </div>
 
       <div class="label">Quand</div>
-      <div class="field"><span>Heures de diffusion</span>
-        <div class="row wrap" style="gap:6px">
-          {#each sel.times as t}<span class="chip accent mono">{t}<button class="ghost icon" style="padding:0 2px" onclick={() => { sel.times = sel.times.filter((x) => x !== t); dirty = true; }}>✕</button></span>{/each}
-          <input type="time" bind:value={newTime} style="width:120px" />
-          <button onclick={addTime} disabled={!newTime}><Icon name="plus" size={14} /> Ajouter</button>
+      <label class="check"><input type="checkbox" checked={perDay} onchange={togglePerDay} /> Heures différentes selon le jour <small class="muted">(ex. lundi 18:00, jeudi 10:00)</small></label>
+      {#if perDay}
+        <div class="col perday">
+          {#each DAYS_LONG as dn, d}
+            <div class="row wrap" style="gap:6px">
+              <span class="dayname" class:muted={!(sel.day_times[d] || []).length}>{dn}</span>
+              {#each sel.day_times[d] || [] as t}<span class="chip accent mono">{t}<button class="ghost icon" style="padding:0 2px" onclick={() => removeDayTime(d, t)}>✕</button></span>{/each}
+              <input type="time" bind:value={dayNew[d]} style="width:120px" />
+              <button class="small" onclick={() => addDayTime(d)} disabled={!dayNew[d]}><Icon name="plus" size={13} /></button>
+            </div>
+          {/each}
+          <small class="muted">Un jour sans heure : pas de diffusion ce jour-là.</small>
         </div>
-      </div>
-      <div class="field"><span>Jours <small>(aucun = tous les jours)</small></span>
-        <div class="row wrap" style="gap:6px">
-          {#each DAYS as dn, d}<button class="chip" class:on={sel.days.includes(d)} onclick={() => toggleDay(d)}>{dn}</button>{/each}
-          <button class="chip" onclick={() => { sel.days = [0, 1, 2, 3, 4]; dirty = true; }}>Lun→Ven</button>
-          <button class="chip" onclick={() => { sel.days = [5, 6]; dirty = true; }}>Week-end</button>
+      {:else}
+        <div class="field"><span>Heures de diffusion</span>
+          <div class="row wrap" style="gap:6px">
+            {#each sel.times as t}<span class="chip accent mono">{t}<button class="ghost icon" style="padding:0 2px" onclick={() => { sel.times = sel.times.filter((x) => x !== t); dirty = true; }}>✕</button></span>{/each}
+            <input type="time" bind:value={newTime} style="width:120px" />
+            <button onclick={addTime} disabled={!newTime}><Icon name="plus" size={14} /> Ajouter</button>
+          </div>
         </div>
-      </div>
+        <div class="field"><span>Jours <small>(aucun = tous les jours)</small></span>
+          <div class="row wrap" style="gap:6px">
+            {#each DAYS as dn, d}<button class="chip" class:on={sel.days.includes(d)} onclick={() => toggleDay(d)}>{dn}</button>{/each}
+            <button class="chip" onclick={() => { sel.days = [0, 1, 2, 3, 4]; dirty = true; }}>Lun→Ven</button>
+            <button class="chip" onclick={() => { sel.days = [5, 6]; dirty = true; }}>Week-end</button>
+          </div>
+        </div>
+      {/if}
       <details>
         <summary class="small muted">Dates précises et période de validité</summary>
         <div class="col" style="margin-top:10px">
@@ -194,6 +258,15 @@
           {#each sources as s}<option value={s.id}>{s.name}</option>{/each}
         </select>
         {#if !sources.length}<small class="chip warn">Créez une source dans l'onglet « Sources »</small>{/if}
+        <label class="check"><input type="checkbox" checked={sel.action.rerun_days > 0} onchange={(e) => { sel.action.rerun_days = e.currentTarget.checked ? 7 : 0; dirty = true; }} /> C’est une rediffusion</label>
+        {#if sel.action.rerun_days > 0}
+          <div class="row" style="gap:6px">
+            <small class="muted">Rejouer le dernier épisode paru dans les</small>
+            <input type="number" min="1" max="60" bind:value={sel.action.rerun_days} style="width:70px" oninput={() => (dirty = true)} />
+            <small class="muted">derniers jours</small>
+          </div>
+          <small class="muted">Source « par date » : le fichier le plus récent daté de ces jours-là (ex. l’émission du lundi, rediffusée le jeudi). Autres sources : le même fichier qu’à la dernière diffusion, sans passer à l’épisode suivant.</small>
+        {/if}
       {:else if sel.action.type === 'file'}
         <div class="row"><input class="grow mono small" value={sel.action.path} readonly /><button onclick={() => (picking = 'file')}>Choisir</button></div>
       {:else if sel.action.type === 'category'}
@@ -251,5 +324,7 @@
   .title-input:hover, .title-input:focus { border-color: var(--line); }
   .opts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
   .opt { flex-direction: column; align-items: flex-start; gap: 2px; white-space: normal; text-align: left; padding: 10px; }
+  .perday { gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+  .dayname { width: 80px; font-weight: 600; }
   .opt.on { border-color: var(--accent); background: rgba(var(--accent-rgb), .1); }
 </style>

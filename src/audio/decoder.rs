@@ -24,15 +24,32 @@ pub fn is_audio_file(p: &Path) -> bool {
 }
 
 fn open_format(path: &Path) -> Result<(Box<dyn FormatReader>, Option<MetadataRevision>)> {
-    let file = std::fs::File::open(path)?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
+    let probe = |gapless: bool| -> Result<symphonia::core::probe::ProbeResult> {
+        let file = std::fs::File::open(path)?;
+        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut hint = Hint::new();
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            hint.with_extension(ext);
+        }
+        symphonia::default::get_probe()
+            .format(&hint, mss, &FormatOptions { enable_gapless: gapless, ..Default::default() }, &MetadataOptions::default())
+            .map_err(|e| anyhow!("format non reconnu : {e}"))
+    };
+    // « Sans blanc » (gapless) : retire le délai et le remplissage de l'encodeur,
+    // ET coupe le son à la durée annoncée par l'en-tête. Sans vraies données de
+    // calage (ex. MP3 VBR sans en-tête Xing/LAME), cette durée n'est qu'une
+    // estimation : le fichier serait coupé avant la fin (1 h 06 au lieu de 1 h 30).
+    let mut probed = probe(true)?;
+    let calibrated = probed
+        .format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .map(|t| t.codec_params.delay.is_some() || t.codec_params.padding.is_some())
+        .unwrap_or(true);
+    if !calibrated {
+        probed = probe(false)?;
     }
-    let mut probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default())
-        .map_err(|e| anyhow!("format non reconnu : {e}"))?;
     let mut meta = probed.metadata.get().and_then(|m| m.current().cloned());
     if meta.is_none() {
         meta = probed.format.metadata().current().cloned();
@@ -62,6 +79,13 @@ pub fn read_tags(path: &Path) -> Result<Tags> {
             let tm = tb.calc_time(n);
             t.duration = tm.seconds as f64 + tm.frac;
         }
+    }
+    // Durée illisible ou absurde (en-tête abîmé) : inconnue, l'analyse la mesurera.
+    // Moins de 8 kbit/s de moyenne n'existe pas pour un vrai fichier audio.
+    let size = std::fs::metadata(path).map(|m| m.len() as f64).unwrap_or(0.0);
+    if !t.duration.is_finite() || t.duration < 0.0 || (size > 0.0 && t.duration > size / 1000.0) {
+        tracing::warn!("durée illisible dans {} ({}), mesurée à l'analyse", path.display(), t.duration);
+        t.duration = 0.0;
     }
     if let Some(rev) = meta {
         for tag in rev.tags() {

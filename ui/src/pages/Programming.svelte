@@ -19,13 +19,15 @@
   ];
   import { onMount } from 'svelte';
   const fromHash = () => new URLSearchParams(location.hash.split('?')[1] || '').get('t');
-  let tab = $state(fromHash() || 'semaine');
+  // (un onglet inconnu — vieux lien, faute de frappe — ne doit pas tout faire planter)
+  const valid = (t) => (TABS.some((x) => x.id === t) ? t : 'semaine');
+  let tab = $state(valid(fromHash()));
   onMount(() => {
-    const h = () => { const t = fromHash(); if (t) tab = t; };
+    const h = () => { const t = fromHash(); if (t) tab = valid(t); };
     window.addEventListener('hashchange', h);
     return () => window.removeEventListener('hashchange', h);
   });
-  const cur = $derived(TABS.find((t) => t.id === tab));
+  const cur = $derived(TABS.find((t) => t.id === tab) || TABS[0]);
 </script>
 
 <div class="page">

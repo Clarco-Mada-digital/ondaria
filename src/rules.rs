@@ -432,7 +432,23 @@ pub struct Resolution {
 /// tirage aléatoire) est mémorisée : à n'utiliser qu'au moment de la diffusion
 /// (ou avec une mémoire de simulation `Sim`).
 pub fn resolve(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, commit: bool) -> Resolution {
-    let mut r = resolve_hold(st, data_dir, s, date, commit);
+    resolve_for(st, data_dir, s, date, commit, 0)
+}
+
+/// Comme `resolve`. Avec `rerun_days` > 0, c'est une rediffusion : on rejoue le
+/// dernier épisode au lieu d'avancer (voir `rerun`).
+pub fn resolve_for(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, commit: bool, rerun_days: u32) -> Resolution {
+    let mut r = if rerun_days > 0 {
+        rerun(st, data_dir, s, date, rerun_days)
+    } else {
+        let r = resolve_hold(st, data_dir, s, date, commit);
+        // Mémorisé pour une éventuelle rediffusion
+        if commit && !r.files.is_empty() {
+            let a = Aired { files: r.files.clone(), date: date.to_string() };
+            st.set(&format!("source:{}:aired", s.id), &serde_json::to_string(&a).unwrap_or_default());
+        }
+        r
+    };
     // Répéter chaque fichier N fois d'affilée
     let n = s.repeat_each.clamp(1, 20) as usize;
     if n > 1 && !r.files.is_empty() {
@@ -440,6 +456,48 @@ pub fn resolve(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, com
         r.reason = format!("{} — chaque fichier {n} fois", r.reason);
     }
     r
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Aired {
+    files: Vec<String>,
+    date: String,
+}
+
+/// Rediffusion : rien n'avance, rien n'est mémorisé.
+/// - Par date : le fichier le plus récent daté entre J-`days` et J (décalage compris).
+///   Ex. émission du lundi rediffusée le jeudi : le jeudi, on prend le fichier du lundi.
+/// - Autres modes : le(s) fichier(s) de la dernière diffusion (même épisode).
+fn rerun(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, days: u32) -> Resolution {
+    let dir = source_dir(data_dir, s);
+    let files = if dir.is_dir() { list_files(&dir, s.recursive) } else { vec![] };
+    if s.mode == PickMode::Date {
+        let target = date + chrono::Duration::days(s.date_offset as i64);
+        let oldest = target - chrono::Duration::days(days as i64);
+        let fmts = fmts_of(&s.date_patterns);
+        let mut found: Vec<(NaiveDate, PathBuf)> = sorted_files(&PickMode::Sequence, &dir, &files)
+            .into_iter()
+            .filter_map(|(_, p)| {
+                let d = dates_with(&strip_ext(&rel_of(&dir, &p)), &fmts).into_iter().filter(|d| *d >= oldest && *d <= target).max()?;
+                Some((d, p))
+            })
+            .collect();
+        let Some(best) = found.iter().map(|(d, _)| *d).max() else {
+            return fallback(s, &files, format!("rediffusion : aucun fichier daté entre le {} et le {}", oldest.format("%d/%m/%Y"), target.format("%d/%m/%Y")));
+        };
+        found.retain(|(d, _)| *d == best);
+        let n = s.count.max(1) as usize;
+        return ok(found.into_iter().take(n).map(|(_, p)| p).collect(), format!("rediffusion du fichier daté du {}", best.format("%d/%m/%Y")));
+    }
+    let aired: Option<Aired> = st.get(&format!("source:{}:aired", s.id)).and_then(|v| serde_json::from_str(&v).ok());
+    match aired {
+        Some(a) if !a.files.is_empty() && a.files.iter().all(|f| Path::new(f).exists()) => {
+            let label = Path::new(&a.files[0]).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let when = NaiveDate::parse_from_str(&a.date, "%Y-%m-%d").map(|d| d.format(" du %d/%m/%Y").to_string()).unwrap_or_default();
+            Resolution { files: a.files, reason: format!("rediffusion de la diffusion{when} : {label}"), ok: true }
+        }
+        _ => fallback(s, &files, "rediffusion : rien n'a encore été diffusé par cette source".into()),
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -789,6 +847,35 @@ mod tests {
         assert_eq!(days, ["a.mp3", "b.mp3", "c.mp3", "a.mp3"]);
         assert_eq!(pick(&db, &dir, &s, d(2026, 12, 1)), ["a.mp3"]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rediffusion() {
+        // Par date : émission du lundi 30/11, rediffusée le jeudi 3/12
+        let (db, dir, mut s) = setup("rerun", &["emission 2026-11-23.mp3", "emission 2026-11-30.mp3"]);
+        s.mode = PickMode::Date;
+        let jeudi = d(2026, 12, 3);
+        assert!(resolve(&db, &dir, &s, jeudi, true).files.is_empty(), "pas de fichier daté du jeudi");
+        let r = resolve_for(&db, &dir, &s, jeudi, true, 7);
+        assert!(r.ok);
+        assert_eq!(pick_rel(&s, &r), ["emission 2026-11-30.mp3"]);
+        // trop loin en arrière : rien
+        assert!(!resolve_for(&db, &dir, &s, d(2026, 12, 12), true, 7).ok);
+        // la première diffusion, elle, prend toujours la date du jour
+        assert_eq!(pick(&db, &dir, &s, d(2026, 11, 30)), ["emission 2026-11-30.mp3"]);
+
+        // Par numéro : la rediffusion rejoue le même épisode, sans avancer
+        let (db, dir, s) = setup("rerunseq", EPS);
+        assert!(!resolve_for(&db, &dir, &s, jeudi, true, 7).ok, "rien encore diffusé");
+        assert_eq!(pick(&db, &dir, &s, d(2026, 11, 30)), ["Episode 1.mp3"]);
+        let r = resolve_for(&db, &dir, &s, jeudi, true, 7);
+        assert_eq!(pick_rel(&s, &r), ["Episode 1.mp3"]);
+        assert_eq!(pick(&db, &dir, &s, d(2026, 12, 7)), ["Episode 2.mp3"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn pick_rel(s: &Source, r: &Resolution) -> Vec<String> {
+        r.files.iter().map(|f| rel_of(Path::new(&s.folder), Path::new(f))).collect()
     }
 
     #[test]

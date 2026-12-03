@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { docs, get, put, act, toast } from '../../lib/api.svelte.js';
-  import { DAYS, DAYS_LONG, minToHHMM, hhmmToMin } from '../../lib/util.js';
+  import { DAYS, DAYS_LONG, minToHHMM, hhmmToMin, timesOn } from '../../lib/util.js';
   import Modal from '../../components/Modal.svelte';
   import Icon from '../../components/Icon.svelte';
 
@@ -294,7 +294,7 @@
           </div>
         {/if}
         {#each evOn(d) as e}
-          {#each e.times as t}
+          {#each timesOn(e, d) as t}
             <div class="ev" style="top:{(hhmmToMin(t) / 60) * HOUR - 7}px;--c:{e.color}" title="{t} · {e.name}">
               <span>◆</span><span class="ellipsis">{t} {e.name}</span>
             </div>

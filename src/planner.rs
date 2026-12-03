@@ -63,6 +63,7 @@ pub fn item_from_track(t: &Track, kind: ItemKind, origin: &str, s: &Settings) ->
         campaign_id: None,
         color: String::new(),
         eta: 0,
+        estimated: !t.analyzed,
     }
 }
 
@@ -83,6 +84,9 @@ pub struct Planner {
     stop_after: Option<NaiveDateTime>,
     /// Éteindre l'ordinateur après cette coupure différée.
     shutdown_after: bool,
+    last_step_alert: Option<NaiveDateTime>,
+    engine_stuck: bool,
+    engine_stale: u32,
 }
 
 impl Planner {
@@ -102,6 +106,9 @@ impl Planner {
             off_at: None,
             stop_after: None,
             shutdown_after: false,
+            last_step_alert: None,
+            engine_stuck: false,
+            engine_stale: 0,
         }
     }
 
@@ -120,6 +127,20 @@ impl Planner {
         }
     }
 
+    /// Une étape du programmateur. Une erreur fatale dans l'une d'elles (donnée
+    /// inattendue, fichier étrange…) est notée et n'arrête ni les autres, ni les
+    /// tours suivants : sans cela, l'antenne resterait muette jusqu'au redémarrage.
+    fn step(&mut self, name: &str, f: impl FnOnce(&mut Self)) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))).is_err() {
+            tracing::error!("programmateur : erreur dans l'étape « {name} », on continue");
+            let now = Local::now().naive_local();
+            if self.last_step_alert.map(|t| (now - t).num_minutes() >= 10).unwrap_or(true) {
+                self.last_step_alert = Some(now);
+                self.app.alert(format!("⚠️ Programmateur : erreur interne (« {name} »). L'antenne continue ; détails dans ondaria.log."), true);
+            }
+        }
+    }
+
     fn tick(&mut self) -> anyhow::Result<()> {
         let now = Local::now().naive_local();
         // Coupure d'antenne différée : on laisse le jingle de fermeture se terminer.
@@ -135,25 +156,45 @@ impl Planner {
             }
         }
         let s = self.app.settings();
+        self.watch_engine(&s);
         if !s.on_air {
             self.off_at = Some(now);
             // Antenne arrêtée : rien ne joue, mais les automatisations d'ouverture
             // (et l'entretien) continuent de tourner.
-            self.fire_events(&s, now);
-            self.housekeeping(&s, now);
+            self.step("automatisations", |p| p.fire_events(&s, now));
+            self.step("entretien", |p| p.housekeeping(&s, now));
             return Ok(());
         }
-        self.fire_events(&s, now);
-        self.time_announce(&s, now);
+        self.step("automatisations", |p| p.fire_events(&s, now));
+        self.step("annonce de l'heure", |p| p.time_announce(&s, now));
         if s.automation {
-            self.fill(&s, now);
+            self.step("horloge", |p| p.fill(&s, now));
             let just_restarted = self.off_at.map(|t| (now - t).num_seconds() < s.dead_air_seconds as i64 + 5).unwrap_or(false);
             if !just_restarted {
-                self.dead_air(&s);
+                self.step("secours anti-blanc", |p| p.dead_air(&s));
             }
         }
-        self.housekeeping(&s, now);
+        self.step("entretien", |p| p.housekeeping(&s, now));
         Ok(())
+    }
+
+    /// Le moteur audio met son état à jour 10 fois par seconde. S'il ne le fait
+    /// plus, il est bloqué : on prévient tout de suite (rien d'autre ne le verrait).
+    fn watch_engine(&mut self, s: &Settings) {
+        let at = self.app.engine.snapshot.read().at;
+        let age = chrono::Utc::now().timestamp_millis() - at;
+        // (plusieurs tours de suite : au réveil d'une mise en veille, le moteur se recale)
+        self.engine_stale = if at > 0 && age > 10_000 { self.engine_stale + 1 } else { 0 };
+        if self.engine_stale >= 8 {
+            if !self.engine_stuck {
+                self.engine_stuck = true;
+                tracing::error!("moteur audio : plus de nouvelles depuis {} s", age / 1000);
+                self.app.alert("🛑 Le moteur audio ne répond plus : rien ne part à l'antenne. Redémarrez Ondaria (détails dans ondaria.log).".into(), s.alerts.on_dead_air);
+            }
+        } else if self.engine_stuck && age < 2_000 {
+            self.engine_stuck = false;
+            self.app.alert("✅ Le moteur audio répond de nouveau".into(), false);
+        }
     }
 
     // ------------------------------------------------------------ Émissions à heure fixe
@@ -184,7 +225,7 @@ impl Planner {
             if !s.on_air && !matches!(ev.action, EventAction::StationOn) {
                 continue;
             }
-            for t in &ev.times {
+            for t in ev.times_on(today) {
                 let Ok(tm) = NaiveTime::parse_from_str(t.trim(), "%H:%M") else { continue };
                 let at = today.and_time(tm);
                 let late = (now - at).num_milliseconds();
@@ -207,9 +248,9 @@ impl Planner {
         let origin = format!("Émission · {}", ev.name);
         let mut items = vec![];
         match &ev.action {
-            EventAction::Source { source } => {
+            EventAction::Source { source, rerun_days } => {
                 if let Some(src) = self.app.db.doc_get_typed::<Source>(K_SOURCES, source) {
-                    let r = rules::resolve(&self.app.db, &self.app.data_dir, &src, day, true);
+                    let r = rules::resolve_for(&self.app.db, &self.app.data_dir, &src, day, true, *rerun_days);
                     if !r.ok {
                         self.app.alert(format!("⚠️ « {} » : {}", ev.name, r.reason), s.alerts.on_missing_show);
                     }
@@ -285,6 +326,7 @@ impl Planner {
                     color: ev.color.clone(),
                     no_crossfade: true,
                     eta: 0,
+                    estimated: false,
                 });
             }
             EventAction::Record { minutes, folder } => {
@@ -763,15 +805,15 @@ pub fn forecast(app: &App, days: u32) -> Vec<ForecastEntry> {
     for k in 0..days.max(1) {
         let d = today + chrono::Duration::days(k as i64);
         let mut slots: Vec<(&String, &Event)> =
-            events.iter().filter(|e| e.enabled && occurs_on(e, d)).flat_map(|e| e.times.iter().map(move |t| (t, e))).collect();
+            events.iter().filter(|e| e.enabled && occurs_on(e, d)).flat_map(|e| e.times_on(d).iter().map(move |t| (t, e))).collect();
         slots.sort_by(|a, b| a.0.cmp(b.0));
         for (t, ev) in slots {
             {
                 let (ok, reason, files) = match &ev.action {
-                    EventAction::Source { source } => match app.db.doc_get_typed::<Source>(K_SOURCES, source) {
+                    EventAction::Source { source, rerun_days } => match app.db.doc_get_typed::<Source>(K_SOURCES, source) {
                         Some(src) => {
                             let past = d == today && t.as_str() < hm.as_str();
-                            let r = rules::resolve(&sim, &app.data_dir, &src, d, !past);
+                            let r = rules::resolve_for(&sim, &app.data_dir, &src, d, !past, *rerun_days);
                             (r.ok, r.reason, r.files)
                         }
                         None => (false, "source supprimée ou introuvable".into(), vec![]),

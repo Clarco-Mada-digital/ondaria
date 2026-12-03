@@ -195,6 +195,21 @@ fn init_logging(dir: &std::path::Path) {
             .init(),
         Err(_) => tracing_subscriber::fmt().with_env_filter(filter()).with_target(false).init(),
     }
+    // Une erreur fatale dans un fil (moteur, programmateur…) est écrite dans le
+    // journal : sans cela, elle ne laisserait aucune trace dans ondaria.log.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let th = std::thread::current();
+        let msg = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        tracing::error!("ERREUR FATALE dans « {} » : {msg} ({at})", th.name().unwrap_or("?"));
+        default_hook(info);
+    }));
 }
 
 fn main() -> Result<()> {
@@ -309,7 +324,12 @@ async fn start_station(
 
     audio::output::start(engine.clone(), settings.output_device.clone(), app.local_output.clone(), app.monitor.clone());
     audio::mic::start(engine.mic.clone(), engine.sample_rate);
-    library::start_analyzer(db.clone(), app.analyzer_flag());
+    {
+        let a = app.clone();
+        library::start_analyzer(db.clone(), app.analyzer_flag(), move |id, r| {
+            a.engine.send(audio::engine::Cmd::Refresh { track_id: id, duration: r.duration, cue_in: r.cue_in, cue_out: r.cue_out, mix_point: r.mix_point })
+        });
+    }
     app::spawn_logger(app.clone());
     app::spawn_resume_saver(app.clone());
     app::spawn_scanner(app.clone());
