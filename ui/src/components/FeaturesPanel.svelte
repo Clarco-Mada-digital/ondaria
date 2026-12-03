@@ -3,7 +3,7 @@
   // défaut. Chacun active ce qui lui sert, et règle chaque fonction ici.
   import { onMount } from 'svelte';
   import { features, loadFeatures, saveFeature } from '../lib/features.svelte.js';
-  import { session } from '../lib/api.svelte.js';
+  import { session, get, post, act } from '../lib/api.svelte.js';
   import Icon from './Icon.svelte';
   import FilePicker from './FilePicker.svelte';
 
@@ -18,6 +18,12 @@
       items: [
         { key: 'logger', icon: 'mic', title: 'Enregistreur d’antenne', desc: 'Tout ce qui passe à l’antenne est enregistré, un fichier MP3 par heure, gardé le nombre de jours choisi. Preuve de diffusion pour les annonceurs, réécoute, réclamations.', where: 'Journal → Enregistrements' },
         { key: 'replay', icon: 'history', title: 'Rediffusion des directs', desc: 'Nouvelle action « Enregistrer l’antenne » dans les automatisations : le direct est enregistré avec sa date, puis une source « Par date » le rediffuse quand vous voulez.', where: 'Programmation → Automatisations' },
+      ],
+    },
+    {
+      title: 'À distance',
+      items: [
+        { key: 'telegram', icon: 'remote', title: 'Pilotage par Telegram', desc: 'Le bot qui vous envoie les alertes devient une télécommande : /etat, /verifier, /suivant, /pause, /annonce <texte> (dit à l’antenne par la voix de synthèse)… Seules les conversations autorisées sont écoutées.', where: 'dans Telegram, en écrivant à votre bot' },
       ],
     },
   ];
@@ -36,6 +42,14 @@
   async function saveSub(k) {
     await saveFeature(k, draft[k], 'Réglage enregistré');
   }
+  let tgCmd = $state('/etat');
+  let tgReply = $state('');
+  async function tgTry() {
+    const r = await act(() => post('/telegram/essai', { text: tgCmd }));
+    tgReply = r?.reply || '';
+  }
+  let botOk = $state(false);
+  onMount(() => get('/settings').then((s) => (botOk = !!(s.alerts?.telegram_bot_token && s.alerts?.telegram_chat_id))).catch(() => {}));
   const mb = (kbps) => Math.round((kbps * 1000 / 8) * 3600 / 1e6);
 </script>
 
@@ -59,6 +73,22 @@
           <label class="switch-l"><input type="checkbox" checked={isOn(f.key)} disabled={!isAdmin} onchange={(e) => toggle(f.key, e.currentTarget.checked)} /></label>
         </div>
 
+        {#if isOn(f.key) && f.key === 'telegram' && draft.telegram}
+          <div class="sub col">
+            {#if !botOk}
+              <div class="chip warn" style="white-space:normal">Configurez d’abord le bot dans <a href="#/reglages?t=alertes">Réglages → Alertes</a> (jeton du bot et numéro de conversation).</div>
+            {/if}
+            <label class="check"><input type="checkbox" bind:checked={draft.telegram.actions} onchange={() => saveSub('telegram')} />
+              Autoriser les commandes qui agissent sur l’antenne (suivant, pause, annonce, heure). Sinon : consultation seulement.</label>
+            <label class="field"><span>Autres conversations autorisées <small>(en plus de celle des alertes ; numéros séparés par des virgules)</small></span>
+              <input class="mono small" value={(draft.telegram.chats || []).join(', ')} placeholder="ex. 123456789, -100987654321"
+                onchange={(e) => { draft.telegram.chats = e.currentTarget.value.split(',').map((x) => x.trim()).filter(Boolean); saveSub('telegram'); }} />
+              <small>Quelqu’un d’autre écrit au bot ? Il reçoit son numéro de conversation, à ajouter ici si vous l’autorisez.</small></label>
+            <div class="field"><span>Essayer une commande ici</span>
+              <div class="row"><input class="grow mono small" bind:value={tgCmd} onkeydown={(e) => e.key === 'Enter' && tgTry()} /><button class="small" onclick={tgTry}>Essayer</button></div>
+              {#if tgReply}<pre class="reply">{tgReply}</pre>{/if}</div>
+          </div>
+        {/if}
         {#if isOn(f.key) && f.key === 'logger' && draft.logger}
           <div class="sub grid2">
             <label class="field"><span>Garder {draft.logger.keep_days} jours</span>
@@ -90,6 +120,7 @@
   .feat.on { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
   .ico { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; background: var(--bg-3); flex: none; }
   .feat.on .ico { background: rgba(var(--accent-rgb), .15); color: var(--accent); }
+  .reply { white-space: pre-wrap; font-family: var(--mono); font-size: .8rem; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 6px 0 0; }
   .sub { padding: 10px 0 0 44px; border-top: 1px solid var(--line); }
   @media (max-width: 600px) { .sub { padding-left: 0; } }
 </style>

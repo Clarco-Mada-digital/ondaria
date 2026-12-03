@@ -204,6 +204,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/streams/test", post(stream_test))
         .route("/devices", get(|| async { Json(json!(crate::audio::output::list_devices())) }))
         .route("/sorties", get(|| async { Json(json!(blocking(crate::audio::cue::devices).await)) }))
+        .route("/telegram/essai", post(telegram_try))
         .route("/enregistrements", get(recordings))
         .route("/enregistrements/fichier", get(recording_file))
         .route("/rediffusion/source", post(replay_source))
@@ -1856,6 +1857,20 @@ async fn config_import(State(app): S, me: Me, Json(req): Json<ImportReq>) -> R {
     Ok(Json(json!({ "ok": true, "missing": missing, "counts": counts })))
 }
 
+#[derive(Deserialize)]
+struct TelegramTry {
+    text: String,
+}
+
+/// Essai d'une commande Telegram depuis les réglages (même traitement que le bot).
+async fn telegram_try(State(app): S, me: Me, Json(r): Json<TelegramTry>) -> R {
+    need(&me, Role::Admin)?;
+    let a = app.clone();
+    let actions = app.settings().features.telegram.actions;
+    let reply = blocking(move || crate::telegram::handle(&a, &r.text, actions)).await;
+    Ok(Json(json!({ "reply": reply })))
+}
+
 // ------------------------------------------------------------------ Enregistrements
 
 async fn recordings(State(app): S) -> R {
@@ -1964,58 +1979,59 @@ async fn notices_read(State(app): S, Json(r): Json<ReadReq>) -> R {
 /// une fois réglé) : émissions sans fichier, flux coupés, blanc d'antenne…
 async fn attention(State(app): S) -> R {
     let a = app.clone();
-    let v = blocking(move || {
-        let mut out: Vec<Value> = vec![];
-        let now = chrono::Local::now().naive_local();
-        let s = a.settings();
-        let snap = a.engine.snapshot.read().clone();
-        if s.on_air && snap.silent_for > s.dead_air_seconds.max(5) as f32 {
-            out.push(json!({ "level": "critical", "text": format!("Blanc d'antenne depuis {} s", snap.silent_for as u32), "link": "antenne" }));
+    Ok(Json(json!(blocking(move || attention_list(&a)).await)))
+}
+
+/// Ce qui demande l'attention maintenant (aussi utilisé par Telegram).
+pub fn attention_list(a: &App) -> Vec<Value> {
+    let mut out: Vec<Value> = vec![];
+    let now = chrono::Local::now().naive_local();
+    let s = a.settings();
+    let snap = a.engine.snapshot.read().clone();
+    if s.on_air && snap.silent_for > s.dead_air_seconds.max(5) as f32 {
+        out.push(json!({ "level": "critical", "text": format!("Blanc d'antenne depuis {} s", snap.silent_for as u32), "link": "antenne" }));
+    }
+    for st in a.streams.statuses() {
+        if st.state == "erreur" || (st.state == "attente" && !st.message.is_empty()) {
+            out.push(json!({ "level": "critical", "text": format!("Flux « {} » hors ligne : {}", st.name, st.message), "link": "diffusion" }));
         }
-        for st in a.streams.statuses() {
-            if st.state == "erreur" || (st.state == "attente" && !st.message.is_empty()) {
-                out.push(json!({ "level": "critical", "text": format!("Flux « {} » hors ligne : {}", st.name, st.message), "link": "diffusion" }));
+    }
+    // Émissions des prochaines 48 h qui ne trouvent pas leur fichier
+    for f in planner::forecast(&a, 2).into_iter().filter(|f| !f.ok) {
+        let Ok(when) = chrono::NaiveDateTime::parse_from_str(&format!("{} {}", f.date, f.time), "%Y-%m-%d %H:%M") else { continue };
+        if when < now {
+            continue;
+        }
+        let soon = when - now < chrono::Duration::hours(2);
+        let day = if when.date() == now.date() { "aujourd'hui".to_string() } else { "demain".to_string() };
+        out.push(json!({
+            "level": if soon { "critical" } else { "warn" },
+            "text": format!("« {} » {day} à {} : {}", f.name, f.time, f.reason),
+            "link": "programmation?t=verification",
+        }));
+    }
+    // Sources distantes en erreur
+    for d in a.db.doc_list(K_SOURCES).unwrap_or_default() {
+        if d["origin"].as_str() == Some("folder") {
+            continue;
+        }
+        let id = d["id"].as_str().unwrap_or("");
+        if let Some(st) = a.db.kv_get(&format!("remote:{id}")).and_then(|v| serde_json::from_str::<Value>(&v).ok()) {
+            if st["ok"] == json!(false) {
+                out.push(json!({ "level": "warn", "text": format!("Source « {} » : {}", d["name"].as_str().unwrap_or(""), st["message"].as_str().unwrap_or("")), "link": "programmation?t=sources" }));
             }
         }
-        // Émissions des prochaines 48 h qui ne trouvent pas leur fichier
-        for f in planner::forecast(&a, 2).into_iter().filter(|f| !f.ok) {
-            let Ok(when) = chrono::NaiveDateTime::parse_from_str(&format!("{} {}", f.date, f.time), "%Y-%m-%d %H:%M") else { continue };
-            if when < now {
-                continue;
-            }
-            let soon = when - now < chrono::Duration::hours(2);
-            let day = if when.date() == now.date() { "aujourd'hui".to_string() } else { "demain".to_string() };
-            out.push(json!({
-                "level": if soon { "critical" } else { "warn" },
-                "text": format!("« {} » {day} à {} : {}", f.name, f.time, f.reason),
-                "link": "programmation?t=verification",
-            }));
-        }
-        // Sources distantes en erreur
-        for d in a.db.doc_list(K_SOURCES).unwrap_or_default() {
-            if d["origin"].as_str() == Some("folder") {
-                continue;
-            }
-            let id = d["id"].as_str().unwrap_or("");
-            if let Some(st) = a.db.kv_get(&format!("remote:{id}")).and_then(|v| serde_json::from_str::<Value>(&v).ok()) {
-                if st["ok"] == json!(false) {
-                    out.push(json!({ "level": "warn", "text": format!("Source « {} » : {}", d["name"].as_str().unwrap_or(""), st["message"].as_str().unwrap_or("")), "link": "programmation?t=sources" }));
-                }
-            }
-        }
-        let missing: i64 = a.db.with(|c| c.query_row("SELECT COUNT(*) FROM tracks WHERE missing=1", [], |r| r.get(0))).unwrap_or(0);
-        if missing > 0 {
-            out.push(json!({ "level": "info", "text": format!("{missing} fichier(s) introuvable(s) dans la bibliothèque"), "link": "bibliotheque" }));
-        }
-        let up = crate::update::state(&a);
-        if up.available {
-            out.push(json!({ "level": "info", "text": format!("Ondaria {} est disponible", up.latest), "link": "reglages?t=majs" }));
-        }
-        out.sort_by_key(|x| match x["level"].as_str() { Some("critical") => 0, Some("warn") => 1, _ => 2 });
-        json!(out)
-    })
-    .await;
-    Ok(Json(v))
+    }
+    let missing: i64 = a.db.with(|c| c.query_row("SELECT COUNT(*) FROM tracks WHERE missing=1", [], |r| r.get(0))).unwrap_or(0);
+    if missing > 0 {
+        out.push(json!({ "level": "info", "text": format!("{missing} fichier(s) introuvable(s) dans la bibliothèque"), "link": "bibliotheque" }));
+    }
+    let up = crate::update::state(&a);
+    if up.available {
+        out.push(json!({ "level": "info", "text": format!("Ondaria {} est disponible", up.latest), "link": "reglages?t=majs" }));
+    }
+    out.sort_by_key(|x| match x["level"].as_str() { Some("critical") => 0, Some("warn") => 1, _ => 2 });
+    out
 }
 
 // ------------------------------------------------------------------ Pré-écoute

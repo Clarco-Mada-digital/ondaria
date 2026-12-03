@@ -384,6 +384,23 @@ pub fn express(app: &App, text: &str, v: &VoiceOpts, m: &MixOpts) -> Result<Path
     Ok(p)
 }
 
+/// Fait dire un texte à l'antenne : « overlay » (par-dessus, musique baissée),
+/// « now » (maintenant) ou « next » (après le titre en cours).
+pub fn say_on_air(app: &App, text: &str, v: &VoiceOpts, m: &MixOpts, mode: &str, duck_db: f32) -> Result<PathBuf> {
+    use crate::audio::engine::Cmd;
+    let p = express(app, text, v, m)?;
+    let s = app.settings();
+    let mut it = crate::planner::item_from_path(app, &p.to_string_lossy(), ItemKind::Voice, "Annonce express", &s).context("annonce introuvable")?;
+    it.title = text.chars().take(60).collect();
+    it.no_crossfade = true;
+    match mode {
+        "now" => app.engine.send(Cmd::PlayNow { items: vec![it], fade: 1.0 }),
+        "next" => app.engine.send(Cmd::InsertNext(vec![it])),
+        _ => app.engine.send(Cmd::Overlay { item: it, duck_db }),
+    }
+    Ok(p)
+}
+
 /// Écoute d'un fond, d'un effet ou d'une voix seule, avant de fabriquer.
 pub fn preview(app: &App, what: &str, variation: u32, text: &str, v: &VoiceOpts) -> Result<PathBuf> {
     let dir = studio_dir(app).join(".apercus");

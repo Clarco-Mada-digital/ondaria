@@ -220,6 +220,18 @@ pub struct Features {
     pub logger: LoggerFeature,
     /// Action d'automatisation « Enregistrer l'antenne » (pour rediffuser).
     pub replay: bool,
+    pub telegram: TelegramFeature,
+}
+
+/// Pilotage par Telegram (le bot des alertes devient une télécommande).
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct TelegramFeature {
+    pub enabled: bool,
+    /// Conversations autorisées (en plus de celle des alertes)
+    pub chats: Vec<String>,
+    /// Autoriser les commandes qui agissent sur l'antenne (sinon : consultation seulement)
+    pub actions: bool,
 }
 
 /// Enregistreur d'antenne : un fichier MP3 par heure, gardé N jours.

@@ -21,6 +21,7 @@ mod remote;
 mod rules;
 mod server;
 mod stream;
+mod telegram;
 mod tunnel;
 mod update;
 mod studio;
@@ -308,6 +309,7 @@ async fn start_station(
     remote::spawn(app.clone());
     update::spawn(app.clone());
     recorder::spawn_logger(app.clone());
+    telegram::spawn(app.clone());
     app::resume(&app);
     tokio::spawn(planner::Planner::new(app.clone()).run());
 
