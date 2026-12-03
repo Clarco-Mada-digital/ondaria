@@ -28,6 +28,7 @@ impl Monitor {
     pub fn set_muted(&self, m: bool) {
         self.muted.store(m, Ordering::Relaxed);
     }
+    #[cfg_attr(not(feature = "sortie-locale"), allow(dead_code))]
     /// Gain linéaire à appliquer (courbe douce : la moitié du curseur ≈ -12 dB).
     pub fn gain(&self) -> f32 {
         if self.muted() {

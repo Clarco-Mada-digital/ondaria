@@ -15,9 +15,10 @@ pub const K_CAMPAIGNS: &str = "campaigns";
 pub const K_STREAMS: &str = "streams";
 pub const K_CARTWALL: &str = "cartwall";
 pub const K_CREATIONS: &str = "creations";
+pub const K_RUNDOWNS: &str = "rundowns";
 
 pub const ALL_KINDS: &[&str] =
-    &[K_SETTINGS, K_FOLDERS, K_CATEGORIES, K_SOURCES, K_CLOCKS, K_GRID, K_EVENTS, K_CAMPAIGNS, K_STREAMS, K_CARTWALL, K_CREATIONS];
+    &[K_SETTINGS, K_FOLDERS, K_CATEGORIES, K_SOURCES, K_CLOCKS, K_GRID, K_EVENTS, K_CAMPAIGNS, K_STREAMS, K_CARTWALL, K_CREATIONS, K_RUNDOWNS];
 
 // ------------------------------------------------------------------ Réglages
 
@@ -212,6 +213,32 @@ impl Default for MicSettings {
     }
 }
 
+/// Conducteur d'émission : le déroulé préparé, suivi pendant le direct.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Rundown {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    /// Heure de début prévue « HH:MM » (pour calculer avance / retard)
+    pub start: String,
+    pub items: Vec<RundownItem>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct RundownItem {
+    /// « rubrique », « titre », « jingle », « pub », « intervention », « invite », « note »
+    pub kind: String,
+    pub label: String,
+    /// Durée prévue (s)
+    pub seconds: u32,
+    /// Fichier à lancer (facultatif)
+    pub path: String,
+    /// Notes pour l'animateur
+    pub notes: String,
+}
+
 /// Fonctions optionnelles. Rien n'est actif par défaut : chacun choisit
 /// ce qu'il veut dans Réglages → Fonctions.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -230,6 +257,10 @@ pub struct Features {
     /// Tableau de bord (statistiques d'écoute et de diffusion).
     pub dashboard: bool,
     pub invoicing: crate::dashboard::InvoicingFeature,
+    /// Interventions préparées à l'avance (voice tracking).
+    pub voice_tracking: bool,
+    /// Conducteur d'émission (déroulé guidé pendant le direct).
+    pub rundown: bool,
     /// Horloge de studio plein écran (second écran, tablette).
     pub studio_clock: bool,
 }

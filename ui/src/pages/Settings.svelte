@@ -131,7 +131,7 @@
     loadHist();
     load();
   }
-  const KIND_FR = { settings: 'Réglages', folders: 'Dossier', categories: 'Catégorie', sources: 'Source', clocks: 'Horloge', grid: 'Grille', events: 'Émission', campaigns: 'Campagne', streams: 'Serveur de diffusion', cartwall: 'Cartwall' };
+  const KIND_FR = { settings: 'Réglages', folders: 'Dossier', categories: 'Catégorie', sources: 'Source', clocks: 'Horloge', grid: 'Grille', events: 'Émission', campaigns: 'Campagne', streams: 'Serveur de diffusion', cartwall: 'Cartwall', creations: 'Création du Studio', rundowns: 'Conducteur' };
   const mark = () => (dirty = true);
 </script>
 

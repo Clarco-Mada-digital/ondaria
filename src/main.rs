@@ -30,6 +30,7 @@ mod update;
 mod studio;
 mod tools;
 mod voice;
+mod voicetrack;
 mod weather;
 
 use anyhow::{Context, Result};

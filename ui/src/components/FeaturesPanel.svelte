@@ -36,6 +36,8 @@
     {
       title: 'Studio',
       items: [
+        { key: 'voice_tracking', icon: 'mic', title: 'Interventions préparées (voice tracking)', desc: 'Enregistrez vos interventions à l’avance, sans passer à l’antenne, rangées par série et numérotées. Une source « Par numéro » les diffuse ensuite entre les titres : une émission « comme en direct », préparée quand vous voulez.', where: 'menu → Interventions' },
+        { key: 'rundown', icon: 'log', title: 'Conducteur d’émission', desc: 'Préparez le déroulé d’un direct (rubriques, titres, invités, pubs, notes), puis laissez-vous guider : temps restant de la rubrique en cours, avance ou retard sur l’horaire, fichiers à lancer d’un clic.', where: 'menu → Conducteur' },
         { key: 'studio_clock', icon: 'clock', title: 'Horloge de studio plein écran', desc: 'Pour un second écran ou une tablette posée sur la console : grande heure, voyant « À L’ANTENNE » quand le micro est ouvert, compte à rebours du titre et de la prochaine émission.', where: 'barre latérale → Horloge plein écran' },
       ],
     },

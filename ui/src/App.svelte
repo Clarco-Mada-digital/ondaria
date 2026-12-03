@@ -22,6 +22,8 @@
   import StudioClock from './pages/StudioClock.svelte';
   import Messages from './pages/Messages.svelte';
   import Dashboard from './pages/Dashboard.svelte';
+  import VoiceTracks from './pages/VoiceTracks.svelte';
+  import Rundown from './pages/Rundown.svelte';
   import Notifications from './components/Notifications.svelte';
   import { notes, loadNotes, loadAttention, incoming, markRead, badgeCount, askSystemNotifications } from './lib/notify.svelte.js';
   import { hooks, closeToast } from './lib/api.svelte.js';
@@ -40,6 +42,8 @@
     // pages des fonctions optionnelles : visibles seulement si activées
     { id: 'messages', label: 'Messages', icon: 'mail', feature: 'messages' },
     { id: 'tableau', label: 'Tableau de bord', icon: 'chart', feature: 'dashboard' },
+    { id: 'interventions', label: 'Interventions', icon: 'mic', feature: 'voice_tracking' },
+    { id: 'conducteur', label: 'Conducteur', icon: 'log', feature: 'rundown' },
   ];
   const navShown = $derived(NAV.filter((n) => !n.feature || featureOn(n.feature)));
 
@@ -365,6 +369,8 @@
         {:else if route === 'studio'}<Studio />
         {:else if route === 'messages'}<Messages />
         {:else if route === 'tableau'}<Dashboard />
+        {:else if route === 'interventions'}<VoiceTracks />
+        {:else if route === 'conducteur'}<Rundown />
         {:else if route === 'horloge'}{#if featureOn('studio_clock')}<StudioClock />{:else}<div class="page"><div class="empty">L’horloge de studio est désactivée (Réglages → Fonctions).</div></div>{/if}
         {/if}
       </section>

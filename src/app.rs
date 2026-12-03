@@ -69,6 +69,8 @@ pub struct App {
     pub monitor: Arc<crate::audio::output::Monitor>,
     /// Pré-écoute sur une autre carte son (les auditeurs ne l'entendent pas)
     pub cue: crate::audio::cue::Cue,
+    /// Enregistrement des interventions préparées (hors antenne)
+    pub voice_rec: crate::voicetrack::VoiceRecorder,
     pub scanning: AtomicBool,
     pub started_at: i64,
     /// Extinction programmée (horodatage en ms, 0 = aucune) et jeton
@@ -94,6 +96,7 @@ impl App {
             local_output: Arc::new(AtomicBool::new(s.local_output)),
             monitor,
             cue: crate::audio::cue::Cue::new(),
+            voice_rec: Default::default(),
             settings: RwLock::new(s),
             analyzer_wake: Arc::new(AtomicBool::new(false)),
             notices,

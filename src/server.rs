@@ -205,6 +205,12 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/devices", get(|| async { Json(json!(crate::audio::output::list_devices())) }))
         .route("/sorties", get(|| async { Json(json!(blocking(crate::audio::cue::devices).await)) }))
         .route("/telegram/essai", post(telegram_try))
+        .route("/interventions", get(vt_list))
+        .route("/interventions/enregistrer", post(vt_start))
+        .route("/interventions/stop", post(vt_stop))
+        .route("/interventions/etat", get(vt_state))
+        .route("/interventions/source", post(vt_source))
+        .route("/interventions/supprimer", post(vt_delete))
         .route("/tableau-de-bord", get(dashboard_summary))
         .route("/facture/{id}", get(invoice))
         .route("/alimentation", get(|| async { Json(json!(blocking(crate::safety::power_now).await)) }))
@@ -947,6 +953,7 @@ fn kind_role(kind: &str) -> Role {
         K_STREAMS => Role::Admin,
         K_CARTWALL => Role::Host,
         K_CREATIONS => Role::Programmer,
+        K_RUNDOWNS => Role::Host,
         _ => Role::Programmer,
     }
 }
@@ -998,6 +1005,7 @@ fn normalize(kind: &str, v: Value) -> Result<Value, ApiErr> {
         K_STREAMS => n::<StreamOutput>(v),
         K_CARTWALL => n::<CartPage>(v),
         K_CREATIONS => n::<crate::studio::Creation>(v),
+        K_RUNDOWNS => n::<Rundown>(v),
         _ => Ok(v),
     }
 }
@@ -2053,6 +2061,79 @@ async fn invoice(State(app): S, me: Me, AxPath(id): AxPath<String>, Query(q): Qu
         .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"facture-{number}.html\""))
         .body(Body::from(html))
         .unwrap())
+}
+
+// ------------------------------------------------------------------ Interventions préparées
+
+async fn vt_list(State(app): S) -> R {
+    let a = app.clone();
+    Ok(Json(json!(blocking(move || crate::voicetrack::list(&a)).await)))
+}
+
+#[derive(Deserialize)]
+struct VtStart {
+    series: String,
+    #[serde(default)]
+    name: String,
+}
+
+async fn vt_start(State(app): S, me: Me, Json(r): Json<VtStart>) -> R {
+    need(&me, Role::Host)?;
+    app.voice_rec.start(&app, &r.series, &r.name).map_err(|e| ApiErr(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    ok()
+}
+
+async fn vt_stop(State(app): S) -> R {
+    app.voice_rec.stop();
+    ok()
+}
+
+async fn vt_state(State(app): S) -> R {
+    Ok(Json(json!(app.voice_rec.state.lock().clone())))
+}
+
+#[derive(Deserialize)]
+struct VtSeries {
+    series: String,
+}
+
+/// Source « Par numéro » qui diffuse la série dans l'ordre.
+async fn vt_source(State(app): S, me: Me, Json(r): Json<VtSeries>) -> R {
+    need(&me, Role::Programmer)?;
+    let dir = crate::voicetrack::series_dir(&app, &r.series);
+    std::fs::create_dir_all(&dir)?;
+    let id = new_id();
+    let src = Source {
+        id: id.clone(),
+        name: format!("Interventions · {}", r.series),
+        origin: SourceOrigin::Folder,
+        folder: dir.to_string_lossy().to_string(),
+        mode: PickMode::Sequence,
+        sequence_loop: false,
+        kind: ItemKind::Voice,
+        missing: MissingPolicy::Skip,
+        ..Default::default()
+    };
+    app.db.doc_put_typed(K_SOURCES, &id, &src, &author(&me))?;
+    Ok(Json(json!(src)))
+}
+
+#[derive(Deserialize)]
+struct VtDelete {
+    path: String,
+}
+
+async fn vt_delete(State(app): S, me: Me, Json(r): Json<VtDelete>) -> R {
+    need(&me, Role::Host)?;
+    let p = std::path::PathBuf::from(&r.path);
+    let ok_path = std::fs::canonicalize(&p).ok().zip(std::fs::canonicalize(crate::voicetrack::root(&app)).ok()).map(|(a, b)| a.starts_with(b)).unwrap_or(false);
+    if !ok_path {
+        return Err(ApiErr(StatusCode::FORBIDDEN, "ce fichier n'est pas une intervention".into()));
+    }
+    std::fs::remove_file(&p)?;
+    let ps = r.path.clone();
+    let _ = app.db.with(|c| c.execute("DELETE FROM tracks WHERE path=?1", [&ps]));
+    ok()
 }
 
 async fn external_backup(State(app): S, me: Me) -> R {
