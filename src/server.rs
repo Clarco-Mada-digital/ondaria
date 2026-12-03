@@ -2447,8 +2447,14 @@ pub fn attention_list(a: &App) -> Vec<Value> {
     // et ceux que l'utilisateur a masqués
     let hidden = attention_hidden(a);
     let now_s = crate::db::now_str();
+    // Deux points peuvent ne différer que par des chiffres (même émission à
+    // 18:00 et 20:00) : on numérote les doublons pour que chaque clé soit unique.
+    let mut seen: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     for x in out.iter_mut() {
-        let k = attention_key(x["text"].as_str().unwrap_or(""));
+        let base = attention_key(x["text"].as_str().unwrap_or(""));
+        let n = seen.entry(base.clone()).or_insert(0);
+        *n += 1;
+        let k = if *n == 1 { base } else { format!("{base}-{n}") };
         let masked = hidden.get(&k).map(|until| until.as_str() > now_s.as_str()).unwrap_or(false);
         x["key"] = json!(k);
         x["hidden"] = json!(masked);

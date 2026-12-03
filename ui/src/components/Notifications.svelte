@@ -31,7 +31,7 @@
     </div>
 
     <div class="label">À vérifier maintenant</div>
-    {#each visibleAtt as a (a.key)}
+    {#each visibleAtt as a, i (a.key + '|' + i)}
       <div class="att {a.level}">
         <button class="attmain" onclick={() => go(a.link)}>
           <span class="lv">{LEVEL[a.level][0]}</span>
@@ -49,7 +49,7 @@
     {#if hiddenAtt.length}
       <button class="small ghost" style="width:fit-content" onclick={() => (showHidden = !showHidden)}>{showHidden ? 'Cacher' : 'Voir'} les {hiddenAtt.length} point(s) masqué(s)</button>
       {#if showHidden}
-        {#each hiddenAtt as a (a.key)}
+        {#each hiddenAtt as a, i (a.key + '|' + i)}
           <div class="row small muted"><span class="grow txt">{a.text}</span><button class="small ghost" onclick={() => hideAttention(a.key, 0)}>Réafficher</button></div>
         {/each}
       {/if}

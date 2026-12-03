@@ -343,7 +343,7 @@
           <span class="num clock">{fmtTime(clock, true)}</span>
         </div>
       </header>
-      {#each notes.urgent as u (u.text)}
+      {#each notes.urgent as u, i (u.text + '|' + i)}
         <div class="urgent" role="alert">
           <Icon name="warn" size={17} />
           <span class="grow small"><b>Urgent</b> · {u.text}{#if u.ids.length > 1}&nbsp;<b>×{u.ids.length}</b>{/if}</span>
