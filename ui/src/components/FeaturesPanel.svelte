@@ -3,7 +3,7 @@
   // défaut. Chacun active ce qui lui sert, et règle chaque fonction ici.
   import { onMount } from 'svelte';
   import { features, loadFeatures, saveFeature } from '../lib/features.svelte.js';
-  import { session, get, post, act } from '../lib/api.svelte.js';
+  import { session, get, post, act, toast } from '../lib/api.svelte.js';
   import Icon from './Icon.svelte';
   import FilePicker from './FilePicker.svelte';
 
@@ -18,6 +18,18 @@
       items: [
         { key: 'logger', icon: 'mic', title: 'Enregistreur d’antenne', desc: 'Tout ce qui passe à l’antenne est enregistré, un fichier MP3 par heure, gardé le nombre de jours choisi. Preuve de diffusion pour les annonceurs, réécoute, réclamations.', where: 'Journal → Enregistrements' },
         { key: 'replay', icon: 'history', title: 'Rediffusion des directs', desc: 'Nouvelle action « Enregistrer l’antenne » dans les automatisations : le direct est enregistré avec sa date, puis une source « Par date » le rediffuse quand vous voulez.', where: 'Programmation → Automatisations' },
+      ],
+    },
+    {
+      title: 'Contenus automatiques',
+      items: [
+        { key: 'weather', icon: 'sparkle', title: 'Bulletin météo automatique', desc: 'Chaque jour à l’heure choisie : les prévisions de vos villes (service gratuit Open-Meteo), un texte en français lu par la voix de synthèse sur un fond musical. Toujours le même fichier : programmez-le une fois.', where: 'Studio voix → Créations (« Météo du jour »)' },
+      ],
+    },
+    {
+      title: 'Studio',
+      items: [
+        { key: 'studio_clock', icon: 'clock', title: 'Horloge de studio plein écran', desc: 'Pour un second écran ou une tablette posée sur la console : grande heure, voyant « À L’ANTENNE » quand le micro est ouvert, compte à rebours du titre et de la prochaine émission.', where: 'barre latérale → Horloge plein écran' },
       ],
     },
     {
@@ -41,6 +53,31 @@
   }
   async function saveSub(k) {
     await saveFeature(k, draft[k], 'Réglage enregistré');
+  }
+  // Météo
+  let cityQ = $state('');
+  let cityRes = $state([]);
+  let meteo = $state(null);
+  let studioMeta = $state(null);
+  let schedAt = $state('06:30');
+  onMount(() => get('/studio/meta').then((m) => (studioMeta = m)).catch(() => {}));
+  async function searchCity() {
+    if (!cityQ.trim()) return;
+    cityRes = await act(() => get('/meteo/villes?q=' + encodeURIComponent(cityQ))) || [];
+  }
+  function addCity(c) {
+    draft.weather.cities = [...(draft.weather.cities || []), { name: c.name, lat: c.lat, lon: c.lon }];
+    cityRes = []; cityQ = '';
+    saveSub('weather');
+  }
+  async function meteoNow() {
+    meteo = await act(() => post('/meteo/generer'), 'Bulletin météo prêt');
+  }
+  async function meteoSchedule() {
+    const c = meteo || (await get('/c/creations').then((l) => l.find((x) => x.id === 'meteo-du-jour')).catch(() => null));
+    if (!c?.file) return toast('Faites d’abord le bulletin une fois', 'warn');
+    await act(() => post('/c/events', { name: 'Météo du jour', enabled: true, days: [], dates: [], times: [schedAt], start: 'soft', action: { type: 'file', path: c.file }, intro: '', outro: '' }),
+      `Météo programmée chaque jour à ${schedAt} (Programmation → Automatisations)`);
   }
   let tgCmd = $state('/etat');
   let tgReply = $state('');
@@ -73,6 +110,40 @@
           <label class="switch-l"><input type="checkbox" checked={isOn(f.key)} disabled={!isAdmin} onchange={(e) => toggle(f.key, e.currentTarget.checked)} /></label>
         </div>
 
+        {#if isOn(f.key) && f.key === 'weather' && draft.weather}
+          <div class="sub col">
+            <div class="field"><span>Villes <small>(renommez-les comme elles doivent être dites)</small></span>
+              {#each draft.weather.cities || [] as c, i}
+                <div class="row">
+                  <input class="grow" bind:value={c.name} onchange={() => saveSub('weather')} />
+                  <span class="tiny muted mono">{c.lat.toFixed(2)}, {c.lon.toFixed(2)}</span>
+                  <button class="ghost icon" title="Retirer" onclick={() => { draft.weather.cities = draft.weather.cities.filter((_, k) => k !== i); saveSub('weather'); }}><Icon name="x" size={13} /></button>
+                </div>
+              {/each}
+              <div class="row"><input class="grow" bind:value={cityQ} placeholder="Ajouter une ville (ex. Fianarantsoa)" onkeydown={(e) => e.key === 'Enter' && searchCity()} /><button class="small" onclick={searchCity}><Icon name="search" size={13} /> Chercher</button></div>
+              {#each cityRes as c}<button class="small cityres" onclick={() => addCity(c)}>+ {c.name} <span class="muted tiny">{c.region || ''} · {c.country || ''}</span></button>{/each}
+            </div>
+            <div class="grid2">
+              <label class="field"><span>Bulletin fabriqué chaque jour à</span><input type="time" bind:value={draft.weather.at} onchange={() => saveSub('weather')} /></label>
+              <label class="field"><span>Prévisions de</span>
+                <select bind:value={draft.weather.day} onchange={() => saveSub('weather')}><option value="today">aujourd’hui (bulletin du matin)</option><option value="tomorrow">demain (bulletin du soir)</option></select></label>
+              <label class="field"><span>Phrase d’ouverture</span><input bind:value={draft.weather.intro} onchange={() => saveSub('weather')} /></label>
+              <label class="field"><span>Phrase de fin</span><input bind:value={draft.weather.outro} onchange={() => saveSub('weather')} /></label>
+              <label class="field"><span>Voix</span>
+                <select bind:value={draft.weather.voice.voice} onchange={() => saveSub('weather')}><option value="">Française par défaut</option>{#each studioMeta?.voices || [] as v}{#if v.key !== studioMeta.default_voice}<option value={v.key}>{v.key}</option>{/if}{/each}</select></label>
+              <label class="field"><span>Fond musical</span>
+                <select bind:value={draft.weather.bed} onchange={() => saveSub('weather')}><option value="">Aucun</option>{#each studioMeta?.styles || [] as st}<option value={'synth:' + st.id}>{st.label}</option>{/each}</select></label>
+            </div>
+            <div class="row wrap">
+              <button onclick={meteoNow} disabled={!(draft.weather.cities || []).length}><Icon name="refresh" size={14} /> Faire le bulletin maintenant</button>
+              <span class="small muted">puis</span>
+              <input type="time" bind:value={schedAt} style="width:110px" />
+              <button onclick={meteoSchedule}><Icon name="calendar" size={14} /> Le diffuser chaque jour à cette heure</button>
+            </div>
+            {#if meteo}<div class="reply">{meteo.spoken} ({meteo.duration.toFixed(0)} s)</div>{/if}
+            <small class="muted">Sans Internet à l’heure du bulletin, l’ancien reste en place et vous êtes prévenu.</small>
+          </div>
+        {/if}
         {#if isOn(f.key) && f.key === 'telegram' && draft.telegram}
           <div class="sub col">
             {#if !botOk}
@@ -120,6 +191,7 @@
   .feat.on { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
   .ico { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; background: var(--bg-3); flex: none; }
   .feat.on .ico { background: rgba(var(--accent-rgb), .15); color: var(--accent); }
+  .cityres { justify-content: flex-start; gap: 6px; }
   .reply { white-space: pre-wrap; font-family: var(--mono); font-size: .8rem; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 6px 0 0; }
   .sub { padding: 10px 0 0 44px; border-top: 1px solid var(--line); }
   @media (max-width: 600px) { .sub { padding-left: 0; } }

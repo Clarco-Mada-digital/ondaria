@@ -221,6 +221,9 @@ pub struct Features {
     /// Action d'automatisation « Enregistrer l'antenne » (pour rediffuser).
     pub replay: bool,
     pub telegram: TelegramFeature,
+    pub weather: crate::weather::WeatherFeature,
+    /// Horloge de studio plein écran (second écran, tablette).
+    pub studio_clock: bool,
 }
 
 /// Pilotage par Telegram (le bot des alertes devient une télécommande).

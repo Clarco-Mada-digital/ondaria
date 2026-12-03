@@ -205,6 +205,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/devices", get(|| async { Json(json!(crate::audio::output::list_devices())) }))
         .route("/sorties", get(|| async { Json(json!(blocking(crate::audio::cue::devices).await)) }))
         .route("/telegram/essai", post(telegram_try))
+        .route("/meteo/villes", get(weather_cities))
+        .route("/meteo/generer", post(weather_generate))
         .route("/enregistrements", get(recordings))
         .route("/enregistrements/fichier", get(recording_file))
         .route("/rediffusion/source", post(replay_source))
@@ -1855,6 +1857,24 @@ async fn config_import(State(app): S, me: Me, Json(req): Json<ImportReq>) -> R {
     }
     app.alert(format!("📦 Configuration importée par « {} »", me.name), false);
     Ok(Json(json!({ "ok": true, "missing": missing, "counts": counts })))
+}
+
+#[derive(Deserialize)]
+struct CityQuery {
+    q: String,
+}
+
+async fn weather_cities(Query(q): Query<CityQuery>) -> R {
+    let v = blocking(move || crate::weather::search(&q.q)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!(v)))
+}
+
+/// Fabrique le bulletin tout de suite (bouton « Faire le bulletin maintenant »).
+async fn weather_generate(State(app): S, me: Me) -> R {
+    need(&me, Role::Programmer)?;
+    let a = app.clone();
+    let c = blocking(move || crate::weather::generate(&a)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!(c)))
 }
 
 #[derive(Deserialize)]

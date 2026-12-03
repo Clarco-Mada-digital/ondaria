@@ -27,6 +27,7 @@ mod update;
 mod studio;
 mod tools;
 mod voice;
+mod weather;
 
 use anyhow::{Context, Result};
 use models::*;
@@ -310,6 +311,7 @@ async fn start_station(
     update::spawn(app.clone());
     recorder::spawn_logger(app.clone());
     telegram::spawn(app.clone());
+    weather::spawn(app.clone());
     app::resume(&app);
     tokio::spawn(planner::Planner::new(app.clone()).run());
 

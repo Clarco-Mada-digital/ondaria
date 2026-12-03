@@ -18,7 +18,8 @@
   import Log from './pages/Log.svelte';
   import Studio from './pages/Studio.svelte';
   import CueAsk from './components/CueAsk.svelte';
-  import { loadFeatures } from './lib/features.svelte.js';
+  import { loadFeatures, on as featureOn } from './lib/features.svelte.js';
+  import StudioClock from './pages/StudioClock.svelte';
   import Notifications from './components/Notifications.svelte';
   import { notes, loadNotes, loadAttention, incoming, markRead, badgeCount, askSystemNotifications } from './lib/notify.svelte.js';
   import { hooks, closeToast } from './lib/api.svelte.js';
@@ -105,7 +106,7 @@
       route = 'antenne';
       return true;
     }
-    route = NAV.some((n) => n.id === path) ? path : 'antenne';
+    route = NAV.some((n) => n.id === path) || path === 'horloge' ? path : 'antenne';
     return false;
   }
 
@@ -270,6 +271,7 @@
         {#if update?.available}
           <a class="update-btn" href="#/reglages?t=majs" title={`Ondaria ${update.latest} est disponible`}><Icon name="download" size={16} /> <span>Mise à jour {update.latest}</span></a>
         {/if}
+        {#if featureOn('studio_clock')}<a class="ghost small palette-btn clockbtn" href="#/horloge" title="Horloge de studio plein écran"><Icon name="clock" size={15} /> <span>Horloge plein écran</span></a>{/if}
         <button class="guide-btn" onclick={() => (guideOpen = true)} title="Guide"><Icon name="eye" size={16} /> <span>Guide</span></button>
         <button class="ghost small palette-btn" onclick={() => (paletteOpen = true)} title="Commandes"><Icon name="search" size={15} /> <span>Commandes</span> <kbd>{keyOf('palette')}</kbd></button>
         <button class="ghost small palette-btn" onclick={() => (helpOpen = true)} title="Raccourcis"><Icon name="key" size={15} /> <span>Raccourcis</span> <kbd>?</kbd></button>
@@ -355,6 +357,7 @@
         {:else if route === 'acces'}<Access />
         {:else if route === 'reglages'}<Settings />
         {:else if route === 'studio'}<Studio />
+        {:else if route === 'horloge'}{#if featureOn('studio_clock')}<StudioClock />{:else}<div class="page"><div class="empty">L’horloge de studio est désactivée (Réglages → Fonctions).</div></div>{/if}
         {/if}
       </section>
     </main>
@@ -429,6 +432,7 @@
   .shell.mini .update-btn span { display: none; }
   .rail-foot { margin-top: auto; display: flex; flex-direction: column; gap: 8px; padding-top: 12px; }
   .palette-btn { justify-content: flex-start; color: var(--ink-2); }
+  .clockbtn { display: flex; align-items: center; gap: 8px; padding: 6px 10px; text-decoration: none; border-radius: 8px; font-size: .85rem; }
   .guide-btn { justify-content: flex-start; border-color: rgba(var(--accent-rgb), .45); color: var(--accent); background: rgba(var(--accent-rgb), .08); }
   kbd { font-family: var(--mono); font-size: .68rem; border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; margin-left: auto; }
   .me { padding: 0 10px; }
