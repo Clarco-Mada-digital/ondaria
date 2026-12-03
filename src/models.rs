@@ -261,6 +261,7 @@ pub struct Features {
     pub voice_tracking: bool,
     /// Conducteur d'émission (déroulé guidé pendant le direct).
     pub rundown: bool,
+    pub podcast: crate::podcast::PodcastFeature,
     /// Horloge de studio plein écran (second écran, tablette).
     pub studio_clock: bool,
 }

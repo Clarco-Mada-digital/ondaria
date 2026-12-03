@@ -30,6 +30,7 @@
     {
       title: 'Auditeurs',
       items: [
+        { key: 'podcast', icon: 'stream', title: 'Podcasts et page publique de la radio', desc: 'Vos émissions enregistrées publiées automatiquement en podcast (flux RSS pour toutes les applications de podcasts), et une page web de la station : écoute en direct, titre en cours, émissions à réécouter, lien pour envoyer un message.', where: '/radio et /podcast.xml (adresse publique de la station)' },
         { key: 'messages', icon: 'mail', title: 'Messages des auditeurs', desc: 'Un lien et un QR code pour que les auditeurs envoient communiqués, annonces, dédicaces, avis de décès… depuis leur téléphone. Vous validez, puis le message est lu par l’animateur ou par la voix de synthèse et programmé. Tarif par passage en option.', where: 'menu → Messages' },
       ],
     },
@@ -179,6 +180,24 @@
               <small class="muted">Clé débranchée au moment de la copie ? Vous êtes prévenu, et la copie se refait le lendemain.</small></div>
           </div>
         {/if}
+        {#if isOn(f.key) && f.key === 'podcast' && draft.podcast}
+          <div class="sub col">
+            <div class="field"><span>Dossiers publiés <small>(par ex. les directs enregistrés pour la rediffusion)</small></span>
+              {#each draft.podcast.folders || [] as d, i}
+                <div class="row"><span class="mono small grow ellipsis">{d}</span><button class="ghost icon" onclick={() => { draft.podcast.folders = draft.podcast.folders.filter((_, k) => k !== i); saveSub('podcast'); }}><Icon name="x" size={13} /></button></div>
+              {/each}
+              <button class="small" style="width:fit-content" onclick={() => (picking = 'podcast')}><Icon name="plus" size={13} /> Ajouter un dossier</button></div>
+            <div class="grid2">
+              <label class="field"><span>Titre du podcast</span><input bind:value={draft.podcast.title} onchange={() => saveSub('podcast')} placeholder="(nom de la station)" /></label>
+              <label class="field"><span>Auteur</span><input bind:value={draft.podcast.author} onchange={() => saveSub('podcast')} placeholder="(nom de la station)" /></label>
+              <label class="field"><span>Description</span><input bind:value={draft.podcast.description} onchange={() => saveSub('podcast')} placeholder="(slogan)" /></label>
+              <label class="field"><span>Épisodes publiés : {draft.podcast.max_items}</span><input type="range" min="5" max="200" step="5" bind:value={draft.podcast.max_items} onchange={() => saveSub('podcast')} /></label>
+            </div>
+            <label class="check"><input type="checkbox" bind:checked={draft.podcast.page} onchange={() => saveSub('podcast')} /> Page publique de la radio (/radio)</label>
+            <div class="small">Adresses : <a href="/radio" target="_blank" rel="noopener" class="mono">/radio</a> · <a href="/podcast.xml" target="_blank" rel="noopener" class="mono">/podcast.xml</a>
+              <span class="muted">— joignables depuis Internet seulement avec une adresse publique (Accès distant). L’écoute en direct n’y apparaît que si l’écoute publique est autorisée.</span></div>
+          </div>
+        {/if}
         {#if isOn(f.key) && f.key === 'messages' && draft.messages}
           <div class="sub col">
             <label class="field"><span>Texte d’accueil du formulaire</span><input bind:value={draft.messages.welcome} onchange={() => saveSub('messages')} /></label>
@@ -265,6 +284,7 @@
   {/each}
 </div>
 
+{#if picking === 'podcast'}<FilePicker mode="dir" onclose={() => (picking = null)} onpick={(p) => { draft.podcast.folders = [...(draft.podcast.folders || []), p]; picking = null; saveSub('podcast'); }} />{/if}
 {#if picking === 'backup'}<FilePicker mode="dir" onclose={() => (picking = null)} onpick={(p) => { draft.backup.folder = p; picking = null; saveSub('backup'); }} />{/if}
 {#if picking === 'logger'}<FilePicker mode="dir" onclose={() => (picking = null)} onpick={(p) => { draft.logger.folder = p; picking = null; saveSub('logger'); }} />{/if}
 

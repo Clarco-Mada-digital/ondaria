@@ -274,6 +274,9 @@ pub fn router(app: Arc<App>) -> Router {
         .nest("/api", api)
         .route("/public/nowplaying.json", get(public_nowplaying))
         .route("/communiquer", get(messages_form))
+        .route("/radio", get(public_page))
+        .route("/podcast.xml", get(podcast_rss))
+        .route("/podcast/{id}", get(podcast_file))
         .route("/public/communique", post(messages_submit))
         .route("/ecoute.mp3", get(listen_stream))
         .fallback(static_file)
@@ -1876,6 +1879,73 @@ async fn config_import(State(app): S, me: Me, Json(req): Json<ImportReq>) -> R {
     }
     app.alert(format!("📦 Configuration importée par « {} »", me.name), false);
     Ok(Json(json!({ "ok": true, "missing": missing, "counts": counts })))
+}
+
+// ------------------------------------------------------------------ Podcasts et page publique
+
+/// Adresse publique vue par le visiteur : l'adresse configurée, sinon celle de sa requête.
+fn public_base(app: &App, h: &HeaderMap) -> String {
+    if let Some(b) = base_urls(app).into_iter().find(|b| !b.contains("127.0.0.1") && !b.contains("localhost")) {
+        if !app.settings().server.public_url.trim().is_empty() || crate::tunnel::state().running {
+            return b;
+        }
+    }
+    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("127.0.0.1");
+    let proto = h.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).unwrap_or("http");
+    format!("{proto}://{host}")
+}
+
+fn podcast_off() -> Response {
+    (StatusCode::NOT_FOUND, "Cette page n'est pas activée.").into_response()
+}
+
+async fn public_page(State(app): S, h: HeaderMap) -> Response {
+    let f = app.settings().features.podcast;
+    if !f.enabled || !f.page {
+        return podcast_off();
+    }
+    let base = public_base(&app, &h);
+    let a = app.clone();
+    let html = blocking(move || crate::podcast::page(&a, &base)).await;
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
+}
+
+async fn podcast_rss(State(app): S, h: HeaderMap) -> Response {
+    if !app.settings().features.podcast.enabled {
+        return podcast_off();
+    }
+    let base = public_base(&app, &h);
+    let a = app.clone();
+    let xml = blocking(move || crate::podcast::rss(&a, &base)).await;
+    ([(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")], xml).into_response()
+}
+
+/// Un épisode, avec reprise de lecture (en-tête Range) pour avancer dans l'épisode.
+async fn podcast_file(State(app): S, AxPath(id): AxPath<String>, h: HeaderMap) -> Response {
+    if !app.settings().features.podcast.enabled {
+        return podcast_off();
+    }
+    let a = app.clone();
+    let Some(p) = blocking(move || crate::podcast::find(&a, &id)).await else { return podcast_off() };
+    let Ok(bytes) = tokio::fs::read(&p).await else { return podcast_off() };
+    let mime = mime_guess::from_path(&p).first_or_octet_stream().to_string();
+    let total = bytes.len();
+    let range = h.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| r.strip_prefix("bytes=")).and_then(|r| {
+        let (a, b) = r.split_once('-')?;
+        let start: usize = a.parse().ok()?;
+        let end: usize = if b.is_empty() { total.saturating_sub(1) } else { b.parse().ok()? };
+        (start < total && start <= end).then_some((start, end.min(total - 1)))
+    });
+    match range {
+        Some((s, e)) => Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_RANGE, format!("bytes {s}-{e}/{total}"))
+            .body(Body::from(bytes[s..=e].to_vec()))
+            .unwrap(),
+        None => Response::builder().header(header::CONTENT_TYPE, mime).header(header::ACCEPT_RANGES, "bytes").body(Body::from(bytes)).unwrap(),
+    }
 }
 
 // ------------------------------------------------------------------ Communiqués des auditeurs

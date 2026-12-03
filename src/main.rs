@@ -17,6 +17,7 @@ mod online;
 mod messages;
 mod models;
 mod planner;
+mod podcast;
 mod power;
 mod recorder;
 mod remote;
