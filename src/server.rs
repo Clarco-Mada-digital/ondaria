@@ -205,6 +205,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/devices", get(|| async { Json(json!(crate::audio::output::list_devices())) }))
         .route("/sorties", get(|| async { Json(json!(blocking(crate::audio::cue::devices).await)) }))
         .route("/telegram/essai", post(telegram_try))
+        .route("/communiques", get(messages_list))
+        .route("/communiques/lien", get(messages_link))
+        .route("/communiques/{id}", put(messages_update).delete(messages_delete))
+        .route("/communiques/{id}/voix", post(messages_voice))
+        .route("/communiques/{id}/lu", post(messages_read))
         .route("/meteo/villes", get(weather_cities))
         .route("/meteo/generer", post(weather_generate))
         .route("/enregistrements", get(recordings))
@@ -258,6 +263,8 @@ pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .nest("/api", api)
         .route("/public/nowplaying.json", get(public_nowplaying))
+        .route("/communiquer", get(messages_form))
+        .route("/public/communique", post(messages_submit))
         .route("/ecoute.mp3", get(listen_stream))
         .fallback(static_file)
         .with_state(app)
@@ -1857,6 +1864,147 @@ async fn config_import(State(app): S, me: Me, Json(req): Json<ImportReq>) -> R {
     }
     app.alert(format!("📦 Configuration importée par « {} »", me.name), false);
     Ok(Json(json!({ "ok": true, "missing": missing, "counts": counts })))
+}
+
+// ------------------------------------------------------------------ Communiqués des auditeurs
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Formulaire public (sans jeton) : une page simple, pensée pour le téléphone.
+async fn messages_form(State(app): S) -> Response {
+    let s = app.settings();
+    let f = s.features.messages;
+    let station = html_escape(&s.station_name);
+    let body = if !f.enabled || !f.open {
+        format!("<h1>{station}</h1><p>Les messages ne sont pas ouverts pour le moment. Merci de réessayer plus tard.</p>")
+    } else {
+        let kinds: String = f.kinds.iter().map(|k| format!("<option>{}</option>", html_escape(k))).collect();
+        let price = if f.price > 0 { format!("<p class=\"small\">Tarif : {} {} par passage, à régler auprès de la radio.</p>", f.price, html_escape(&f.currency)) } else { String::new() };
+        format!(
+            r#"<h1>{station}</h1><p>{welcome}</p>{price}
+<form id="f">
+<label>Type<select name="kind">{kinds}</select></label>
+<label>Votre nom<input name="name" required maxlength="80" autocomplete="name"></label>
+<label>Téléphone (pour vous joindre si besoin)<input name="contact" maxlength="80" inputmode="tel" autocomplete="tel"></label>
+<label>Votre texte<textarea name="text" required rows="7" maxlength="{max}"></textarea></label>
+<div class="row"><label>À diffuser le<input type="date" name="wanted"></label><label>Nombre de passages<input type="number" name="passes" min="1" max="30" value="1"></label></div>
+<input name="site" class="hp" tabindex="-1" autocomplete="off">
+<button>Envoyer</button><p id="m"></p></form>
+<script>
+document.getElementById('f').onsubmit=async(e)=>{{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;
+const d=Object.fromEntries(new FormData(e.target));d.passes=+d.passes||1;
+const r=await fetch('/public/communique',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(d)}});
+const j=await r.json().catch(()=>({{}}));const m=document.getElementById('m');
+if(r.ok){{e.target.innerHTML='<p class="ok">✓ Merci ! Votre message a bien été reçu. La radio le lira après validation.</p>';}}
+else{{m.textContent=j.error||'Envoi impossible';m.className='err';b.disabled=false;}}}};
+</script>"#,
+            welcome = html_escape(&f.welcome),
+            max = f.max_length
+        )
+    };
+    let page = format!(
+        r#"<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{station} · Message à la radio</title>
+<style>body{{font-family:system-ui,sans-serif;background:#14110d;color:#f3ead9;margin:0;padding:20px;display:flex;justify-content:center}}
+main{{width:100%;max-width:520px}}h1{{color:#e8a33d;font-size:1.5rem}}label{{display:flex;flex-direction:column;gap:6px;margin:12px 0;font-size:.9rem;flex:1}}
+input,select,textarea{{font:inherit;font-size:16px;padding:10px;border-radius:10px;border:1px solid #3a332a;background:#1d1914;color:inherit}}
+button{{font:inherit;font-weight:700;width:100%;padding:14px;border:0;border-radius:12px;background:#e8a33d;color:#14110d;margin-top:8px}}
+.row{{display:flex;gap:12px}}.hp{{position:absolute;left:-9999px}}.ok{{color:#7bd389;font-size:1.1rem}}.err{{color:#ff6b5f}}.small{{font-size:.85rem;color:#a89a83}}</style>
+</head><body><main>{body}</main></body></html>"#
+    );
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response()
+}
+
+async fn messages_submit(State(app): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, h: HeaderMap, Json(s): Json<crate::messages::Submission>) -> R {
+    // Derrière le pont public, l'adresse réelle est dans l'en-tête du relais
+    let ip = ["cf-connecting-ip", "x-forwarded-for"]
+        .iter()
+        .find_map(|k| h.get(*k).and_then(|v| v.to_str().ok()).map(|v| v.split(',').next().unwrap_or("").trim().to_string()))
+        .unwrap_or_else(|| addr.ip().to_string());
+    let a = app.clone();
+    let id = blocking(move || crate::messages::submit(&a, s, &ip)).await.map_err(|e| ApiErr(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({ "ok": true, "id": id })))
+}
+
+#[derive(Deserialize)]
+struct MsgQuery {
+    #[serde(default)]
+    status: String,
+}
+
+async fn messages_list(State(app): S, me: Me, Query(q): Query<MsgQuery>) -> R {
+    need(&me, Role::Host)?;
+    let a = app.clone();
+    let v = blocking(move || crate::messages::list(&a, &q.status)).await?;
+    Ok(Json(json!(v)))
+}
+
+async fn messages_link(State(app): S) -> R {
+    let links: Vec<Value> = base_urls(&app)
+        .into_iter()
+        .map(|b| {
+            let l = format!("{b}/communiquer");
+            json!({ "url": l, "qr": qr_svg(&l) })
+        })
+        .collect();
+    Ok(Json(json!(links)))
+}
+
+async fn messages_update(State(app): S, me: Me, AxPath(id): AxPath<i64>, Json(mut m): Json<crate::messages::Message>) -> R {
+    need(&me, Role::Programmer)?;
+    m.id = id;
+    let a = app.clone();
+    blocking(move || crate::messages::save(&a, &m)).await?;
+    ok()
+}
+
+async fn messages_delete(State(app): S, me: Me, AxPath(id): AxPath<i64>) -> R {
+    need(&me, Role::Programmer)?;
+    let a = app.clone();
+    blocking(move || crate::messages::delete(&a, id)).await?;
+    ok()
+}
+
+#[derive(Deserialize)]
+struct MsgVoiceReq {
+    times: Vec<String>,
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    until: String,
+    #[serde(default)]
+    voice: crate::voice::VoiceOpts,
+    #[serde(default)]
+    bed: String,
+}
+
+/// Accepté pour la voix de synthèse : fabriqué et programmé.
+async fn messages_voice(State(app): S, me: Me, AxPath(id): AxPath<i64>, Json(r): Json<MsgVoiceReq>) -> R {
+    need(&me, Role::Programmer)?;
+    let a = app.clone();
+    let who = author(&me);
+    let m = blocking(move || crate::messages::accept_voice(&a, id, &r.times, &r.from, &r.until, r.voice, &r.bed, &who))
+        .await
+        .map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!(m)))
+}
+
+/// L'animateur vient de le lire à l'antenne.
+async fn messages_read(State(app): S, me: Me, AxPath(id): AxPath<i64>) -> R {
+    need(&me, Role::Host)?;
+    let a = app.clone();
+    let m = blocking(move || -> anyhow::Result<crate::messages::Message> {
+        let mut m = crate::messages::get(&a, id).ok_or_else(|| anyhow::anyhow!("message introuvable"))?;
+        m.read_count += 1;
+        if m.read_count >= m.passes.max(1) {
+            m.status = "diffuse".into();
+        }
+        crate::messages::save(&a, &m)?;
+        Ok(m)
+    })
+    .await?;
+    Ok(Json(json!(m)))
 }
 
 #[derive(Deserialize)]

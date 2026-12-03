@@ -27,6 +27,12 @@
       ],
     },
     {
+      title: 'Auditeurs',
+      items: [
+        { key: 'messages', icon: 'mail', title: 'Messages des auditeurs', desc: 'Un lien et un QR code pour que les auditeurs envoient communiqués, annonces, dédicaces, avis de décès… depuis leur téléphone. Vous validez, puis le message est lu par l’animateur ou par la voix de synthèse et programmé. Tarif par passage en option.', where: 'menu → Messages' },
+      ],
+    },
+    {
       title: 'Studio',
       items: [
         { key: 'studio_clock', icon: 'clock', title: 'Horloge de studio plein écran', desc: 'Pour un second écran ou une tablette posée sur la console : grande heure, voyant « À L’ANTENNE » quand le micro est ouvert, compte à rebours du titre et de la prochaine émission.', where: 'barre latérale → Horloge plein écran' },
@@ -110,6 +116,19 @@
           <label class="switch-l"><input type="checkbox" checked={isOn(f.key)} disabled={!isAdmin} onchange={(e) => toggle(f.key, e.currentTarget.checked)} /></label>
         </div>
 
+        {#if isOn(f.key) && f.key === 'messages' && draft.messages}
+          <div class="sub col">
+            <label class="field"><span>Texte d’accueil du formulaire</span><input bind:value={draft.messages.welcome} onchange={() => saveSub('messages')} /></label>
+            <label class="field"><span>Types de messages <small>(séparés par des virgules)</small></span>
+              <input value={(draft.messages.kinds || []).join(', ')} onchange={(e) => { draft.messages.kinds = e.currentTarget.value.split(',').map((x) => x.trim()).filter(Boolean); saveSub('messages'); }} /></label>
+            <div class="grid2">
+              <label class="field"><span>Prix d’un passage <small>(0 = gratuit)</small></span><input type="number" min="0" bind:value={draft.messages.price} onchange={() => saveSub('messages')} /></label>
+              <label class="field"><span>Monnaie</span><input bind:value={draft.messages.currency} onchange={() => saveSub('messages')} /></label>
+              <label class="field"><span>Longueur maximale : {draft.messages.max_length} caractères</span><input type="range" min="200" max="3000" step="100" bind:value={draft.messages.max_length} onchange={() => saveSub('messages')} /></label>
+            </div>
+            <small class="muted">Les messages contiennent des noms et des numéros : ils restent sur cet ordinateur et ne partent pas dans l’export de configuration. Anti-abus : 5 envois par heure et par appareil.</small>
+          </div>
+        {/if}
         {#if isOn(f.key) && f.key === 'weather' && draft.weather}
           <div class="sub col">
             <div class="field"><span>Villes <small>(renommez-les comme elles doivent être dites)</small></span>

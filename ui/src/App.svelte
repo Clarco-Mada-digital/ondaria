@@ -20,6 +20,7 @@
   import CueAsk from './components/CueAsk.svelte';
   import { loadFeatures, on as featureOn } from './lib/features.svelte.js';
   import StudioClock from './pages/StudioClock.svelte';
+  import Messages from './pages/Messages.svelte';
   import Notifications from './components/Notifications.svelte';
   import { notes, loadNotes, loadAttention, incoming, markRead, badgeCount, askSystemNotifications } from './lib/notify.svelte.js';
   import { hooks, closeToast } from './lib/api.svelte.js';
@@ -35,7 +36,10 @@
     { id: 'acces', label: 'Accès distant', icon: 'remote', key: '7' },
     { id: 'reglages', label: 'Réglages', icon: 'settings', key: '8' },
     { id: 'studio', label: 'Studio voix', icon: 'sparkle', key: '9' },
+    // pages des fonctions optionnelles : visibles seulement si activées
+    { id: 'messages', label: 'Messages', icon: 'mail', feature: 'messages' },
   ];
+  const navShown = $derived(NAV.filter((n) => !n.feature || featureOn(n.feature)));
 
   let route = $state('antenne');
   let ready = $state(false);
@@ -262,7 +266,7 @@
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d={railMini ? 'M9 6l6 6-6 6' : 'M15 6l-6 6 6 6'} /></svg>
         </button>
       </div>
-      {#each NAV as n}
+      {#each navShown as n}
         <a href={'#/' + n.id} class="nav" class:on={route === n.id} title={`${n.label} (${keyOf('go' + n.key)})`}>
           <Icon name={n.icon} size={19} /><span>{n.label}</span>
         </a>
@@ -357,6 +361,7 @@
         {:else if route === 'acces'}<Access />
         {:else if route === 'reglages'}<Settings />
         {:else if route === 'studio'}<Studio />
+        {:else if route === 'messages'}<Messages />
         {:else if route === 'horloge'}{#if featureOn('studio_clock')}<StudioClock />{:else}<div class="page"><div class="empty">L’horloge de studio est désactivée (Réglages → Fonctions).</div></div>{/if}
         {/if}
       </section>
@@ -364,7 +369,7 @@
   </div>
   <CueAsk />
   <Notifications />
-  {#if paletteOpen}<Palette onclose={() => (paletteOpen = false)} {go} nav={NAV} openGuide={() => (guideOpen = true)} />{/if}
+  {#if paletteOpen}<Palette onclose={() => (paletteOpen = false)} {go} nav={navShown} openGuide={() => (guideOpen = true)} />{/if}
   {#if guideOpen}<Guide onclose={() => (guideOpen = false)} {go} />{/if}
   {#if helpOpen}<ShortcutsHelp onclose={() => (helpOpen = false)} {go} />{/if}
 {/if}

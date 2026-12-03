@@ -222,6 +222,7 @@ pub struct Features {
     pub replay: bool,
     pub telegram: TelegramFeature,
     pub weather: crate::weather::WeatherFeature,
+    pub messages: crate::messages::MessagesFeature,
     /// Horloge de studio plein écran (second écran, tablette).
     pub studio_clock: bool,
 }

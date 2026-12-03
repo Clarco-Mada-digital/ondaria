@@ -13,6 +13,7 @@ mod desktop;
 mod library;
 mod links;
 mod online;
+mod messages;
 mod models;
 mod planner;
 mod power;
