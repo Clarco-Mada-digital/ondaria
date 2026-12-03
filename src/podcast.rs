@@ -59,7 +59,7 @@ pub fn episodes(app: &App) -> Vec<Episode> {
             let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             // « 2026-12-03 - Le grand direct » → date et titre
             let (date, title) = match crate::rules::detect_dates(&stem, &[]).first() {
-                Some(d) => (d.and_hms_opt(12, 0, 0).map(|x| x.and_local_timezone(chrono::Local).single()).flatten(), stem.splitn(2, " - ").nth(1).unwrap_or(&stem).to_string()),
+                Some(d) => (d.and_hms_opt(12, 0, 0).and_then(|x| x.and_local_timezone(chrono::Local).single()), stem.split_once(" - ").map(|x| x.1).unwrap_or(&stem).to_string()),
                 None => (mtime, stem.clone()),
             };
             let date = date.or(mtime).map(|d| d.to_rfc2822()).unwrap_or_default();

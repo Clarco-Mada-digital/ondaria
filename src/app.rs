@@ -44,6 +44,8 @@ pub fn classify(text: &str) -> (&'static str, &'static str) {
     } else if t.starts_with("⚠️ « ") {
         // émission qui devait passer maintenant et n'a rien trouvé
         ("critical", "programmation?t=emissions")
+    } else if t.starts_with('📨') {
+        ("warn", "messages")
     } else if t.starts_with('🔋') {
         ("warn", "antenne")
     } else if t.starts_with("⬆️") {
@@ -194,7 +196,8 @@ impl App {
                     .set("Content-Type", "application/json")
                     .send_string(&serde_json::json!({ "chat_id": a.telegram_chat_id, "text": msg }).to_string())
                 {
-                    tracing::warn!("Telegram : {e}");
+                    // (l'erreur contient l'adresse, donc le jeton du bot : on le masque)
+                    tracing::warn!("Telegram : {}", e.to_string().replace(&a.telegram_bot_token, "•••"));
                 }
             }
             if !a.webhook_url.is_empty() {

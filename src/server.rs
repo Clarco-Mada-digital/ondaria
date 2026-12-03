@@ -1934,25 +1934,56 @@ async fn podcast_file(State(app): S, AxPath(id): AxPath<String>, h: HeaderMap) -
     }
     let a = app.clone();
     let Some(p) = blocking(move || crate::podcast::find(&a, &id)).await else { return podcast_off() };
-    let Ok(bytes) = tokio::fs::read(&p).await else { return podcast_off() };
-    let mime = mime_guess::from_path(&p).first_or_octet_stream().to_string();
-    let total = bytes.len();
+    serve_audio(&p, &h, None).await
+}
+
+/// Envoie un fichier audio par morceaux (jamais en entier en mémoire), avec la
+/// reprise de lecture (en-tête Range) que demandent lecteurs et applications.
+async fn serve_audio(p: &std::path::Path, h: &HeaderMap, download_name: Option<&str>) -> Response {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    // seulement des fichiers audio : jamais la base de données ni les jetons
+    if !crate::audio::decoder::is_audio_file(p) {
+        return (StatusCode::FORBIDDEN, "fichier non audio").into_response();
+    }
+    let Ok(mut f) = tokio::fs::File::open(p).await else { return (StatusCode::NOT_FOUND, "fichier introuvable").into_response() };
+    let total = f.metadata().await.map(|m| m.len()).unwrap_or(0);
+    let mime = mime_guess::from_path(p).first_or_octet_stream().to_string();
     let range = h.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| r.strip_prefix("bytes=")).and_then(|r| {
         let (a, b) = r.split_once('-')?;
-        let start: usize = a.parse().ok()?;
-        let end: usize = if b.is_empty() { total.saturating_sub(1) } else { b.parse().ok()? };
+        let start: u64 = a.parse().ok()?;
+        let end: u64 = if b.is_empty() { total.saturating_sub(1) } else { b.parse().ok()? };
         (start < total && start <= end).then_some((start, end.min(total - 1)))
     });
-    match range {
-        Some((s, e)) => Response::builder()
-            .status(StatusCode::PARTIAL_CONTENT)
-            .header(header::CONTENT_TYPE, mime)
-            .header(header::ACCEPT_RANGES, "bytes")
-            .header(header::CONTENT_RANGE, format!("bytes {s}-{e}/{total}"))
-            .body(Body::from(bytes[s..=e].to_vec()))
-            .unwrap(),
-        None => Response::builder().header(header::CONTENT_TYPE, mime).header(header::ACCEPT_RANGES, "bytes").body(Body::from(bytes)).unwrap(),
+    let (start, end) = range.unwrap_or((0, total.saturating_sub(1)));
+    if start > 0 && f.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "lecture impossible").into_response();
     }
+    let len = if total == 0 { 0 } else { end - start + 1 };
+    let stream = futures_util::stream::unfold((f, len), |(mut f, left)| async move {
+        if left == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; (64 * 1024).min(left as usize)];
+        match f.read(&mut buf).await {
+            Ok(0) | Err(_) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<_, std::io::Error>(bytes::Bytes::from(buf)), (f, left - n as u64)))
+            }
+        }
+    });
+    let mut r = Response::builder()
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, len)
+        .header(header::CACHE_CONTROL, "no-store");
+    if let Some(n) = download_name {
+        r = r.header(header::CONTENT_DISPOSITION, format!("inline; filename=\"{}\"", n.replace(['"', '\\', '\n', '\r'], "")));
+    }
+    if range.is_some() {
+        r = r.status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"));
+    }
+    r.body(Body::from_stream(stream)).unwrap()
 }
 
 // ------------------------------------------------------------------ Communiqués des auditeurs
@@ -2160,7 +2191,8 @@ async fn vt_start(State(app): S, me: Me, Json(r): Json<VtStart>) -> R {
     ok()
 }
 
-async fn vt_stop(State(app): S) -> R {
+async fn vt_stop(State(app): S, me: Me) -> R {
+    need(&me, Role::Host)?;
     app.voice_rec.stop();
     ok()
 }
@@ -2288,18 +2320,13 @@ async fn recordings(State(app): S) -> R {
 }
 
 /// Réécoute / téléchargement d'un enregistrement de l'antenne.
-async fn recording_file(State(app): S, Query(q): Query<FileQuery>) -> Result<Response, ApiErr> {
+async fn recording_file(State(app): S, Query(q): Query<FileQuery>, h: HeaderMap) -> Result<Response, ApiErr> {
     let p = std::path::PathBuf::from(&q.path);
     if !crate::recorder::is_recording(&app, &p) {
         return Err(ApiErr(StatusCode::FORBIDDEN, "ce fichier n'est pas un enregistrement d'Ondaria".into()));
     }
-    let bytes = tokio::fs::read(&p).await.map_err(|_| ApiErr(StatusCode::NOT_FOUND, "enregistrement introuvable".into()))?;
     let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    Ok(Response::builder()
-        .header(header::CONTENT_TYPE, "audio/mpeg")
-        .header(header::CONTENT_DISPOSITION, format!("inline; filename=\"{}\"", name.replace('"', "")))
-        .body(Body::from(bytes))
-        .unwrap())
+    Ok(serve_audio(&p, &h, Some(&name)).await)
 }
 
 #[derive(Deserialize)]
@@ -2366,7 +2393,8 @@ struct ReadReq {
     all: bool,
 }
 
-async fn notices_read(State(app): S, Json(r): Json<ReadReq>) -> R {
+async fn notices_read(State(app): S, me: Me, Json(r): Json<ReadReq>) -> R {
+    need(&me, Role::Host)?;
     let db = app.db.clone();
     blocking(move || {
         db.with(|c| {
@@ -2392,6 +2420,32 @@ async fn attention(State(app): S) -> R {
 
 /// Ce qui demande l'attention maintenant (aussi utilisé par Telegram).
 pub fn attention_list(a: &App) -> Vec<Value> {
+    // Chaque écran ouvert la redemande chaque minute : on garde le calcul 20 s
+    static CACHE: std::sync::OnceLock<parking_lot::Mutex<Option<(std::time::Instant, Vec<Value>)>>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| parking_lot::Mutex::new(None));
+    let cached = cache.lock().as_ref().filter(|(t, _)| t.elapsed() < std::time::Duration::from_secs(20)).map(|(_, v)| v.clone());
+    let mut out = match cached {
+        Some(v) => v,
+        None => {
+            let v = attention_compute(a);
+            *cache.lock() = Some((std::time::Instant::now(), v.clone()));
+            v
+        }
+    };
+    // Clé stable de chaque point (sans les chiffres qui bougent : %, secondes…),
+    // et ceux que l'utilisateur a masqués
+    let hidden = attention_hidden(a);
+    let now_s = crate::db::now_str();
+    for x in out.iter_mut() {
+        let k = attention_key(x["text"].as_str().unwrap_or(""));
+        let masked = hidden.get(&k).map(|until| until.as_str() > now_s.as_str()).unwrap_or(false);
+        x["key"] = json!(k);
+        x["hidden"] = json!(masked);
+    }
+    out
+}
+
+fn attention_compute(a: &App) -> Vec<Value> {
     let mut out: Vec<Value> = vec![];
     let now = chrono::Local::now().naive_local();
     let s = a.settings();
@@ -2405,7 +2459,7 @@ pub fn attention_list(a: &App) -> Vec<Value> {
         }
     }
     // Émissions des prochaines 48 h qui ne trouvent pas leur fichier
-    for f in planner::forecast(&a, 2).into_iter().filter(|f| !f.ok) {
+    for f in planner::forecast(a, 2).into_iter().filter(|f| !f.ok) {
         let Ok(when) = chrono::NaiveDateTime::parse_from_str(&format!("{} {}", f.date, f.time), "%Y-%m-%d %H:%M") else { continue };
         if when < now {
             continue;
@@ -2438,25 +2492,21 @@ pub fn attention_list(a: &App) -> Vec<Value> {
             out.push(json!({ "level": lv, "text": format!("Sur batterie : {} %{left} (coupure de courant ?)", p.percent), "link": "reglages?t=fonctions" }));
         }
     }
+    if s.features.messages.enabled {
+        let n = crate::messages::list(a, "nouveau").map(|v| v.len()).unwrap_or(0);
+        if n > 0 {
+            out.push(json!({ "level": "warn", "text": format!("{n} message(s) d'auditeur à valider"), "link": "messages" }));
+        }
+    }
     let missing: i64 = a.db.with(|c| c.query_row("SELECT COUNT(*) FROM tracks WHERE missing=1", [], |r| r.get(0))).unwrap_or(0);
     if missing > 0 {
         out.push(json!({ "level": "info", "text": format!("{missing} fichier(s) introuvable(s) dans la bibliothèque"), "link": "bibliotheque" }));
     }
-    let up = crate::update::state(&a);
+    let up = crate::update::state(a);
     if up.available {
         out.push(json!({ "level": "info", "text": format!("Ondaria {} est disponible", up.latest), "link": "reglages?t=majs" }));
     }
     out.sort_by_key(|x| match x["level"].as_str() { Some("critical") => 0, Some("warn") => 1, _ => 2 });
-    // Clé stable de chaque point (sans les chiffres qui bougent : %, secondes…),
-    // et ceux que l'utilisateur a masqués
-    let hidden = attention_hidden(a);
-    let now_s = crate::db::now_str();
-    for x in out.iter_mut() {
-        let k = attention_key(x["text"].as_str().unwrap_or(""));
-        let masked = hidden.get(&k).map(|until| until.as_str() > now_s.as_str()).unwrap_or(false);
-        x["key"] = json!(k);
-        x["hidden"] = json!(masked);
-    }
     out
 }
 
@@ -2478,7 +2528,8 @@ struct HideReq {
     hours: i64,
 }
 
-async fn attention_hide(State(app): S, Json(r): Json<HideReq>) -> R {
+async fn attention_hide(State(app): S, me: Me, Json(r): Json<HideReq>) -> R {
+    need(&me, Role::Host)?;
     let mut h = attention_hidden(&app);
     let now = chrono::Local::now().naive_local();
     // ménage des masquages expirés
@@ -2502,7 +2553,8 @@ struct DelNotices {
     read: bool,
 }
 
-async fn notices_delete(State(app): S, Json(r): Json<DelNotices>) -> R {
+async fn notices_delete(State(app): S, me: Me, Json(r): Json<DelNotices>) -> R {
+    need(&me, Role::Host)?;
     let db = app.db.clone();
     blocking(move || {
         db.with(|c| {
@@ -2600,7 +2652,8 @@ async fn cue_beep(State(app): S, me: Me, Json(r): Json<CueBeepReq>) -> R {
     ok()
 }
 
-async fn cue_stop(State(app): S) -> R {
+async fn cue_stop(State(app): S, me: Me) -> R {
+    need(&me, Role::Host)?;
     app.cue.stop();
     ok()
 }
@@ -2821,15 +2874,14 @@ struct FileQuery {
 }
 
 /// Écoute dans le navigateur d'un fichier fabriqué par Ondaria (dossier des données seulement).
-async fn studio_file(State(app): S, Query(q): Query<FileQuery>) -> Result<Response, ApiErr> {
+async fn studio_file(State(app): S, Query(q): Query<FileQuery>, h: HeaderMap) -> Result<Response, ApiErr> {
     let base = std::fs::canonicalize(&app.data_dir)?;
     let p = std::fs::canonicalize(&q.path).map_err(|_| ApiErr(StatusCode::NOT_FOUND, "fichier introuvable".into()))?;
     if !p.starts_with(&base) {
         return Err(ApiErr(StatusCode::FORBIDDEN, "fichier hors du dossier d'Ondaria".into()));
     }
-    let bytes = tokio::fs::read(&p).await?;
-    let mime = mime_guess::from_path(&p).first_or_octet_stream();
-    Ok(Response::builder().header(header::CONTENT_TYPE, mime.as_ref()).header(header::CACHE_CONTROL, "no-store").body(Body::from(bytes)).unwrap())
+    // (serve_audio refuse tout ce qui n'est pas audio : base de données, jetons…)
+    Ok(serve_audio(&p, &h, None).await)
 }
 
 async fn studio_usage(State(app): S) -> R {

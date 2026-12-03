@@ -25,7 +25,7 @@
   const play = (it, mode) => act(() => post('/player/play', { path: it.path, mode }), mode === 'now' ? 'À l’antenne' : 'Passera après le titre en cours');
 </script>
 
-<div class="panel col rl">
+<div class="col rl">
   {#if L && item}
     <div class="row">
       <span class="tiny muted grow">CONDUCTEUR · {L.rundown.name} · {L.idx + 1}/{L.rundown.items.length}</span>
@@ -52,7 +52,7 @@
     <div class="row">
       <Icon name="log" size={15} />
       <select class="grow" bind:value={pick}>
-        <option value="">Conducteur…</option>
+        <option value="">Choisir le conducteur de l’émission…</option>
         {#each list as r}<option value={r.id}>{r.name} ({r.items.length})</option>{/each}
       </select>
       <button class="primary small" disabled={!pick} onclick={() => startRundown(list.find((r) => r.id === pick))}><Icon name="onair" size={13} /> Démarrer</button>
@@ -62,17 +62,16 @@
 </div>
 
 <style>
-  /* ne jamais élargir la colonne des commandes de l'antenne */
-  .rl { gap: 8px; border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+  .rl { gap: 10px; min-width: 0; }
   .rl select { width: 0; min-width: 0; flex: 1 1 auto; }
   .rl .lbl, .rl .notes { overflow-wrap: anywhere; }
   .cur { align-items: center; }
   .kind { text-transform: uppercase; letter-spacing: .08em; color: var(--ink-2); }
-  .lbl { font-size: 1.2rem; font-weight: 800; }
-  .count { font-size: 2rem; font-weight: 800; color: var(--accent); }
+  .lbl { font-size: 1.4rem; font-weight: 800; }
+  .count { font-size: 2.6rem; font-weight: 800; color: var(--accent); }
   .count.soon { color: var(--warn); }
   .count.over { color: var(--err); }
-  .notes { white-space: pre-wrap; background: var(--bg); padding: 8px 10px; border-radius: 8px; max-height: 120px; overflow: auto; }
+  .notes { white-space: pre-wrap; background: var(--bg); padding: 8px 10px; border-radius: 8px; max-height: 220px; overflow: auto; }
   .drift { font-weight: 700; }
   .drift.late { color: var(--err); }
   .drift.early { color: var(--ok); }

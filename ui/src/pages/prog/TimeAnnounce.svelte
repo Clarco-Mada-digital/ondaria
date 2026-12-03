@@ -1,4 +1,5 @@
 <script>
+  import VoicePicker from '../../components/VoicePicker.svelte';
   // Annonce de l'heure : quand, comment, avec quelle voix ou quels fichiers.
   import { onMount } from 'svelte';
   import { get, put, post, act, session, docs } from '../../lib/api.svelte.js';
@@ -121,12 +122,7 @@
         <label class="field"><span>Texte</span><input bind:value={t.voice_text} oninput={mark} />
           <small><b>{'{station}'}</b> = nom de la radio · <b>{'{heure}'}</b> = « 14 heures 30 », « midi », « minuit et quart » · <b>{'{h}'}</b> et <b>{'{m}'}</b> = chiffres seuls · <b>{'{date}'}</b>, <b>{'{jour}'}</b> = date du jour (annonces refaites chaque nuit)</small></label>
         <div class="grid2">
-          <label class="field"><span>Voix</span>
-            <select bind:value={t.voice} onchange={() => { t.speaker = null; mark(); }}>
-              <option value="">Française par défaut (Siwis)</option>
-              {#each voices as v}{#if v.key !== 'fr_FR-siwis-medium'}<option value={v.key}>{v.key}</option>{/if}{/each}
-            </select>
-            <small><a href="#/studio?t=voix">+ d’autres voix…</a></small></label>
+          <VoicePicker bind:v={t} {voices} defaultVoice={studio?.default_voice} onchange={mark} />
           <label class="field"><span>Vitesse : {Math.round((t.speed || 1) * 100)} %</span><input type="range" min="0.6" max="1.6" step="0.05" bind:value={t.speed} oninput={mark} /></label>
           <label class="field"><span>Juste avant la voix</span>
             <select bind:value={t.chime} onchange={mark}>

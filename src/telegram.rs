@@ -47,7 +47,8 @@ pub fn spawn(app: Arc<App>) {
                 let v = match r {
                     Ok(v) => v,
                     Err(e) => {
-                        tracing::warn!("Telegram : {e}");
+                        // (l'erreur contient l'adresse, donc le jeton du bot : on le masque)
+                        tracing::warn!("Telegram : {}", e.to_string().replace(&token, "•••"));
                         std::thread::sleep(Duration::from_secs(15));
                         continue;
                     }

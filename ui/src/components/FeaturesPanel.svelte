@@ -1,4 +1,5 @@
 <script>
+  import VoicePicker from './VoicePicker.svelte';
   // Réglages → Fonctions : tout ce qu'Ondaria sait faire en plus, désactivé par
   // défaut. Chacun active ce qui lui sert, et règle chaque fonction ici.
   import { onMount } from 'svelte';
@@ -277,8 +278,7 @@
                 <select bind:value={draft.weather.day} onchange={() => saveSub('weather')}><option value="today">aujourd’hui (bulletin du matin)</option><option value="tomorrow">demain (bulletin du soir)</option></select></label>
               <label class="field"><span>Phrase d’ouverture</span><input bind:value={draft.weather.intro} onchange={() => saveSub('weather')} /></label>
               <label class="field"><span>Phrase de fin</span><input bind:value={draft.weather.outro} onchange={() => saveSub('weather')} /></label>
-              <label class="field"><span>Voix</span>
-                <select bind:value={draft.weather.voice.voice} onchange={() => saveSub('weather')}><option value="">Française par défaut</option>{#each studioMeta?.voices || [] as v}{#if v.key !== studioMeta.default_voice}<option value={v.key}>{v.key}</option>{/if}{/each}</select></label>
+              <VoicePicker bind:v={draft.weather.voice} voices={studioMeta?.voices || []} defaultVoice={studioMeta?.default_voice} onchange={() => saveSub('weather')} />
               <label class="field"><span>Fond musical</span>
                 <select bind:value={draft.weather.bed} onchange={() => saveSub('weather')}><option value="">Aucun</option>{#each studioMeta?.styles || [] as st}<option value={'synth:' + st.id}>{st.label}</option>{/each}</select></label>
             </div>

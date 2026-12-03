@@ -51,14 +51,14 @@
 
 <div class="page">
   <div class="page-head">
-    <div><h1>Conducteur d’émission</h1><p>Préparez ici le déroulé de vos directs. Pendant l’émission, il s’affiche sur la page <a href="#/antenne">Antenne</a>, à côté du micro : rubrique en cours, temps restant, notes, avance ou retard. Rubrique suivante : bouton ou Ctrl + →.</p></div>
+    <div><h1>Conducteur d’émission</h1><p>Préparez ici le déroulé de vos directs. Pendant l’émission, il s’affiche sur la page <a href="#/antenne">Antenne</a>, dans l’onglet « Conducteur » (à côté du Cartwall) : rubrique en cours, temps restant, notes, avance ou retard. Rubrique suivante : bouton ou Ctrl + →.</p></div>
   </div>
 
   {#if rd.live}
     <div class="panel row wrap" style="margin-bottom:var(--gap);border-color:var(--accent)">
       <Icon name="onair" size={16} />
       <span class="grow">Direct en cours : <b>{rd.live.rundown.name}</b> · {rd.live.idx + 1}/{rd.live.rundown.items.length}</span>
-      <a class="btn primary" href="#/antenne">Suivre sur la page Antenne</a>
+      <a class="btn primary" href="#/antenne">Suivre sur la page Antenne (onglet Conducteur)</a>
     </div>
   {/if}
   <div class="split">

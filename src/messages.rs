@@ -168,7 +168,7 @@ pub fn submit(app: &App, s: Submission, ip: &str) -> Result<i64> {
     anyhow::ensure!(text.chars().count() >= 5, "le texte est vide");
     let name = clean(&s.name, 80);
     anyhow::ensure!(!name.is_empty(), "indiquez votre nom");
-    let kind = if f.kinds.iter().any(|k| *k == s.kind) { s.kind } else { f.kinds.first().cloned().unwrap_or_default() };
+    let kind = if f.kinds.contains(&s.kind) { s.kind } else { f.kinds.first().cloned().unwrap_or_default() };
     let wanted = if chrono::NaiveDate::parse_from_str(s.wanted.trim(), "%Y-%m-%d").is_ok() { s.wanted.trim().to_string() } else { String::new() };
     let passes = s.passes.clamp(1, 30);
     let m = Message {

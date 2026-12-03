@@ -1,4 +1,5 @@
 <script>
+  import VoicePicker from '../components/VoicePicker.svelte';
   // Messages des auditeurs : à valider, puis lus par l'animateur ou par la voix de synthèse.
   import { onMount } from 'svelte';
   import { get, put, del, post, act, toast } from '../lib/api.svelte.js';
@@ -141,7 +142,7 @@
     <div class="grid2">
       <label class="field"><span>Du</span><input type="date" bind:value={voiceFor.from} /></label>
       <label class="field"><span>Au</span><input type="date" bind:value={voiceFor.until} /></label>
-      <label class="field"><span>Voix</span><select bind:value={voiceFor.voice.voice}><option value="">Française par défaut</option>{#each meta?.voices || [] as v}{#if v.key !== meta.default_voice}<option value={v.key}>{v.key}</option>{/if}{/each}</select></label>
+      <VoicePicker bind:v={voiceFor.voice} voices={meta?.voices || []} defaultVoice={meta?.default_voice} />
       <label class="field"><span>Fond musical</span><select bind:value={voiceFor.bed}><option value="">Aucun</option>{#each meta?.styles || [] as st}<option value={'synth:' + st.id}>{st.label}</option>{/each}</select></label>
     </div>
     <div class="small">{voiceFor.times.length} heure(s) × {days(voiceFor)} jour(s) = <b>{voiceFor.times.length * days(voiceFor)} passage(s)</b> (demandés : {voiceFor.m.passes})</div>

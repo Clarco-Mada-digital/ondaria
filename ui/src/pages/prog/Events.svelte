@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { docs, get, post, act, duplicateDoc } from '../../lib/api.svelte.js';
+  import { docs, post, act, duplicateDoc } from '../../lib/api.svelte.js';
   import { on } from '../../lib/features.svelte.js';
   import { DAYS, PALETTE, basename, clone } from '../../lib/util.js';
   import Icon from '../../components/Icon.svelte';

@@ -7,6 +7,7 @@
   import Icon from '../components/Icon.svelte';
   import Cartwall from '../components/Cartwall.svelte';
   import RundownLive from '../components/RundownLive.svelte';
+  import { rd, mmss } from '../lib/rundown.svelte.js';
   import { on as featureOn } from '../lib/features.svelte.js';
   import FilePicker from '../components/FilePicker.svelte';
   import OnlineSearch from '../components/OnlineSearch.svelte';
@@ -16,7 +17,12 @@
   let picked = $state(null); // élément cliqué sur la bande
   let pickPos = $state({ x: 0, y: 0 });
   let addOpen = $state(false);
-  let rightTab = $state('cart'); // panneau de droite : Cartwall ou recherche en ligne
+  // panneau de droite : Cartwall, recherche en ligne, ou conducteur (s'il est en cours, on l'ouvre)
+  let rightTab = $state(rd.live ? 'conducteur' : 'cart');
+  // temps restant de la rubrique, affiché sur l'onglet quand il est fermé
+  let tick = $state(Date.now());
+  $effect(() => { if (!rd.live) return; const t = setInterval(() => (tick = Date.now()), 500); return () => clearInterval(t); });
+  const rdLeft = () => { const L = rd.live; const it = L?.rundown.items[L.idx]; return it ? mmss(it.seconds - (tick - L.itemStart) / 1000) : ''; };
   let online; // composant de recherche en ligne
   let categories = $state([]);
   let fillCat = $state('');
@@ -225,7 +231,6 @@
           <span class="tiny muted">{live.status?.automation ? 'la grille remplit l’antenne' : 'mode assisté : vous gérez la file'}</span>
         </span>
       </button>
-      {#if featureOn('rundown')}<RundownLive />{/if}
       {#if nextShow}
         <div class="next-show" style="--c:{nextShow.color}">
           <span class="label">Prochaine émission</span>
@@ -289,10 +294,16 @@
       <div class="seg rtabs">
         <button class:on={rightTab === 'cart'} onclick={() => (rightTab = 'cart')}><Icon name="bolt" size={14} /> Cartwall</button>
         <button class:on={rightTab === 'online'} onclick={() => (rightTab = 'online')}><Icon name="globe" size={14} /> En ligne</button>
+        {#if featureOn('rundown')}
+          <button class:on={rightTab === 'conducteur'} onclick={() => (rightTab = 'conducteur')} title="Conducteur de l’émission en direct">
+            <Icon name="log" size={14} /> Conducteur{#if rd.live && rightTab !== 'conducteur'}&nbsp;<span class="rdchip num">{rdLeft()}</span>{/if}
+          </button>
+        {/if}
       </div>
       <!-- caché plutôt que retiré : les touches du Cartwall restent actives -->
       <div class:hidden={rightTab !== 'cart'}><Cartwall /></div>
       {#if rightTab === 'online'}<OnlineSearch bind:this={online} ondragitem={odStart} />{/if}
+      {#if rightTab === 'conducteur' && featureOn('rundown')}<RundownLive />{/if}
     </div>
   </section>
 </div>
@@ -323,6 +334,7 @@
 {/if}
 
 <style>
+  .rdchip { font-size: .75rem; background: rgba(var(--accent-rgb), .18); color: var(--accent); border-radius: 6px; padding: 0 5px; }
   .onair { display: flex; flex-direction: column; gap: var(--gap); }
   .hero { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 22px; align-items: stretch; }
   .now { min-width: 0; display: flex; flex-direction: column; gap: 6px; justify-content: center; }

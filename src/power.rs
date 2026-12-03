@@ -77,8 +77,7 @@ fn run() -> std::io::Result<()> {
     if status.success() {
         Ok(())
     } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
+        Err(std::io::Error::other(
             format!("la commande {program} a échoué ({status})"),
         ))
     }
