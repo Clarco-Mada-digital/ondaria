@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
-  import { get, getToken } from '../lib/api.svelte.js';
+  import { get, post, act, toast, getToken } from '../lib/api.svelte.js';
+  import Modal from '../components/Modal.svelte';
   import { on } from '../lib/features.svelte.js';
   import { preview } from '../lib/cue.svelte.js';
   import Icon from '../components/Icon.svelte';
@@ -32,6 +33,23 @@
     setTimeout(() => audioEl?.play().catch(() => {}), 50);
   }
   const mo = (b) => (b / 1e6).toFixed(0) + ' Mo';
+
+  // Retranscription (fonction optionnelle)
+  let tq = $state('');
+  let hits = $state(null);
+  let tstate = $state(null);
+  let textOf = $state(null); // { name, text }
+  async function transcribe(h) {
+    tstate = await act(() => post('/retranscrire', { path: h.path }), 'Ajouté à la file de retranscription (une émission à la fois, en tâche de fond)');
+  }
+  async function searchT() {
+    hits = await get('/retranscriptions?q=' + encodeURIComponent(tq)).catch(() => []);
+  }
+  async function showText(hpath, name) {
+    const r = await get('/retranscription?path=' + encodeURIComponent(hpath)).catch(() => null);
+    if (r?.text) textOf = { name, text: r.text }; else toast('Pas encore retranscrit', 'warn');
+  }
+  $effect(() => { if (on('transcription')) get('/retranscrire/etat').then((s) => (tstate = s)).catch(() => {}); });
   const shown = $derived(filter ? rows.filter((r) => r.kind === filter) : rows);
   const counts = $derived(rows.reduce((m, r) => ((m[r.kind] = (m[r.kind] || 0) + 1), m), {}));
   const dur = (r) => {
@@ -58,6 +76,7 @@
               <span class="tiny muted">{mo(h.size)}</span>
               <button class="ghost icon" title="Réécouter" onclick={() => listen(h)}><Icon name="play" size={13} /></button>
               <a class="ghost icon btn" title="Télécharger" href={fileUrl(h.path)} download><Icon name="download" size={13} /></a>
+              {#if on('transcription')}<button class="ghost icon" title="Retranscrire (texte cherchable)" onclick={() => transcribe(h)}><Icon name="file" size={13} /></button>{/if}
             </div>
           {/each}
         </div>
@@ -66,6 +85,31 @@
       {/if}
       {#if audioSrc}<audio bind:this={audioEl} src={audioSrc} controls style="width:100%"></audio>{/if}
     </div>
+  {/if}
+  {#if on('transcription')}
+    <div class="panel col rec">
+      <div class="row wrap">
+        <h3 style="margin:0" class="grow"><Icon name="search" size={16} /> Chercher dans ce qui a été dit</h3>
+        {#if tstate?.running}<span class="chip accent tiny">retranscription en cours… ({tstate.waiting.length} en attente)</span>{/if}
+      </div>
+      <div class="row"><input class="grow" bind:value={tq} placeholder="ex. route nationale, marché, nom d’un invité…" onkeydown={(e) => e.key === 'Enter' && searchT()} /><button onclick={searchT}>Chercher</button></div>
+      {#if hits}
+        {#each hits as x}
+          <div class="hit">
+            <div class="row"><b class="grow ellipsis small">{x.name}</b>
+              <button class="ghost icon" title="Réécouter" onclick={() => listen({ path: x.path })}><Icon name="play" size={13} /></button>
+              <button class="small ghost" onclick={() => showText(x.path, x.name)}>Texte complet</button></div>
+            <div class="small muted">{x.snippet}</div>
+          </div>
+        {:else}<div class="small muted">Rien trouvé. Retranscrivez d’abord des enregistrements (icône 📄 sur chaque heure).</div>{/each}
+      {/if}
+    </div>
+  {/if}
+  {#if textOf}
+    <Modal title={textOf.name} onclose={() => (textOf = null)} width={720}>
+      <div class="ttext">{textOf.text}</div>
+      <div class="tiny muted">Retranscription automatique : elle peut contenir des erreurs, surtout sur les noms propres et le malgache.</div>
+    </Modal>
   {/if}
   <div class="row wrap" style="margin-bottom:12px">
     <button class="chip" class:on={!filter} onclick={() => (filter = '')}>Tout · {rows.length}</button>
@@ -92,6 +136,8 @@
 </div>
 
 <style>
+  .hit { padding: 8px 4px; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+  .ttext { white-space: pre-wrap; line-height: 1.6; max-height: 60vh; overflow: auto; }
   .rec { margin-bottom: 14px; }
   .hours { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
   .hour { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; }

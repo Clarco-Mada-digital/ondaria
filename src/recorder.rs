@@ -231,6 +231,10 @@ pub fn record(app: &Arc<App>, name: &str, minutes: u32, folder: &str) -> Result<
                 let _ = crate::library::set_file_category(&a.db, &p, &cat);
                 a.wake_analyzer();
                 a.alert(format!("🎙 Enregistrement « {label} » terminé ({minutes} min) : prêt pour la rediffusion"), false);
+                let t = a.settings().features.transcription;
+                if t.enabled && t.auto_replay {
+                    crate::transcribe::enqueue(p.clone());
+                }
             }
             Err(e) => a.alert(format!("⚠️ Enregistrement « {label} » interrompu : {e:#}"), false),
         }

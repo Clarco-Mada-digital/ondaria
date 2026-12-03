@@ -18,6 +18,7 @@
       items: [
         { key: 'logger', icon: 'mic', title: 'Enregistreur d’antenne', desc: 'Tout ce qui passe à l’antenne est enregistré, un fichier MP3 par heure, gardé le nombre de jours choisi. Preuve de diffusion pour les annonceurs, réécoute, réclamations.', where: 'Journal → Enregistrements' },
         { key: 'relay', icon: 'stream', title: 'Relais d’un direct extérieur', desc: 'Nouvelle action « Relayer un direct » dans les automatisations : un journal national, une messe, un match… diffusé depuis l’adresse de son flux Internet, pendant la durée choisie. Si le flux tombe, la programmation reprend.', where: 'Programmation → Automatisations' },
+        { key: 'transcription', icon: 'file', title: 'Retranscription des émissions', desc: 'La parole des enregistrements devient du texte, pour retrouver par mot-clé quand on a parlé d’un sujet. Hors ligne (Whisper), en tâche de fond, une émission à la fois. Le malgache est reconnu, mais moins bien que le français.', where: 'Journal → Chercher dans ce qui a été dit' },
         { key: 'replay', icon: 'history', title: 'Rediffusion des directs', desc: 'Nouvelle action « Enregistrer l’antenne » dans les automatisations : le direct est enregistré avec sa date, puis une source « Par date » le rediffuse quand vous voulez.', where: 'Programmation → Automatisations' },
       ],
     },
@@ -179,6 +180,24 @@
             </div>
             <div class="row"><button class="small" disabled={!draft.backup.folder} onclick={backupNow}><Icon name="download" size={13} /> Sauvegarder maintenant</button>
               <small class="muted">Clé débranchée au moment de la copie ? Vous êtes prévenu, et la copie se refait le lendemain.</small></div>
+          </div>
+        {/if}
+        {#if isOn(f.key) && f.key === 'transcription' && draft.transcription}
+          <div class="sub col">
+            <div class="grid2">
+              <label class="field"><span>Précision</span>
+                <select bind:value={draft.transcription.model} onchange={() => saveSub('transcription')}>
+                  <option value="tiny">Rapide (modèle de 75 Mo)</option>
+                  <option value="base">Équilibrée (142 Mo)</option>
+                  <option value="small">Précise (466 Mo, plus lente)</option>
+                </select></label>
+              <label class="field"><span>Langue parlée</span>
+                <select bind:value={draft.transcription.language} onchange={() => saveSub('transcription')}>
+                  <option value="fr">Français</option><option value="mg">Malagasy</option><option value="en">Anglais</option><option value="auto">Détection automatique</option>
+                </select></label>
+            </div>
+            <label class="check"><input type="checkbox" bind:checked={draft.transcription.auto_replay} onchange={() => saveSub('transcription')} /> Retranscrire automatiquement les directs enregistrés (rediffusion)</label>
+            <small class="muted">Le programme (Whisper, ≈ 5 Mo) et le modèle se téléchargent au premier usage. Compter quelques minutes de calcul par heure d’émission sur un ordinateur récent ; la diffusion n’est pas ralentie (une émission à la fois).</small>
           </div>
         {/if}
         {#if isOn(f.key) && f.key === 'rds' && draft.rds}

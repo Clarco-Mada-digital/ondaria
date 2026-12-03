@@ -27,6 +27,7 @@ mod safety;
 mod server;
 mod stream;
 mod telegram;
+mod transcribe;
 mod tunnel;
 mod update;
 mod studio;
@@ -321,6 +322,7 @@ async fn start_station(
     safety::spawn(app.clone());
     dashboard::spawn(app.clone());
     rds::spawn(app.clone());
+    transcribe::spawn(app.clone());
     app::resume(&app);
     tokio::spawn(planner::Planner::new(app.clone()).run());
 

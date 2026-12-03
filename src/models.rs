@@ -263,6 +263,7 @@ pub struct Features {
     pub rundown: bool,
     pub podcast: crate::podcast::PodcastFeature,
     pub rds: crate::rds::RdsFeature,
+    pub transcription: crate::transcribe::TranscriptionFeature,
     /// Horloge de studio plein écran (second écran, tablette).
     pub studio_clock: bool,
 }

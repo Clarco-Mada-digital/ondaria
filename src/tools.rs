@@ -465,6 +465,56 @@ pub fn catalogue(data_dir: &Path) -> Result<Vec<VoiceInfo>> {
     Ok(out)
 }
 
+// ------------------------------------------------------------------ Whisper (retranscription)
+
+pub fn whisper_path(data_dir: &Path) -> Option<PathBuf> {
+    let p = dir(data_dir).join(exe("whisperfile"));
+    p.exists().then_some(p)
+}
+
+/// whisperfile (projet llamafile de Mozilla) : un seul exécutable, Linux / Windows / macOS.
+pub fn whisper(data_dir: &Path, force: bool) -> Result<PathBuf> {
+    let p = dir(data_dir).join(exe("whisperfile"));
+    if p.exists() && !force {
+        return Ok(p);
+    }
+    std::fs::create_dir_all(dir(data_dir))?;
+    let rel: serde_json::Value = ureq::get("https://api.github.com/repos/Mozilla-Ocho/llamafile/releases/latest")
+        .set("User-Agent", "Ondaria")
+        .timeout(std::time::Duration::from_secs(30))
+        .call()
+        .context("GitHub injoignable")?
+        .into_string()
+        .map(|t| serde_json::from_str(&t))??;
+    let url = rel["assets"]
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["name"].as_str().map(|n| n.starts_with("whisperfile")).unwrap_or(false)))
+        .and_then(|x| x["browser_download_url"].as_str())
+        .context("whisperfile introuvable dans la dernière version de llamafile")?
+        .to_string();
+    let tmp = p.with_extension("nouveau");
+    crate::remote::download(&url, &tmp)?;
+    std::fs::rename(&tmp, &p)?;
+    set_exec(&p);
+    Ok(p)
+}
+
+/// Modèle Whisper : « tiny » (75 Mo, rapide), « base » (142 Mo), « small » (466 Mo, précis).
+pub fn whisper_model(data_dir: &Path, name: &str) -> Result<PathBuf> {
+    let name = match name {
+        "tiny" | "base" | "small" | "medium" => name,
+        _ => "base",
+    };
+    let d = dir(data_dir).join("whisper");
+    std::fs::create_dir_all(&d)?;
+    let p = d.join(format!("ggml-{name}.bin"));
+    if !p.exists() {
+        crate::remote::download(&format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{name}.bin"), &p)
+            .with_context(|| format!("téléchargement du modèle Whisper « {name} »"))?;
+    }
+    Ok(p)
+}
+
 // ------------------------------------------------------------------ État
 
 #[derive(Serialize)]
@@ -539,6 +589,16 @@ pub fn status(data_dir: &Path) -> Vec<ToolStatus> {
             size_mb: mb(dir_size(&d.join("piper"))),
         },
         ToolStatus {
+            id: "whisper",
+            name: "Whisper",
+            desc: "Retranscription des émissions (fonction optionnelle), hors ligne. Installé au premier usage.",
+            installed: whisper_path(data_dir).is_some(),
+            ours: true,
+            path: whisper_path(data_dir).map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+            version: String::new(),
+            size_mb: mb(dir_size(&d.join(exe("whisperfile"))) + dir_size(&d.join("whisper"))),
+        },
+        ToolStatus {
             id: "voix",
             name: "Voix",
             desc: "Les voix installées (fichiers de modèle Piper).",
@@ -558,6 +618,7 @@ pub fn install(data_dir: &Path, id: &str) -> Result<()> {
         "deno" => deno(data_dir, true).map(|_| ()),
         "piper" => piper(data_dir, true).map(|_| ()),
         "voix" => voice_model(data_dir, DEFAULT_VOICE).map(|_| ()),
+        "whisper" => whisper(data_dir, true).map(|_| ()),
         _ => bail!("outil inconnu"),
     }
 }
@@ -574,6 +635,10 @@ pub fn uninstall(data_dir: &Path, id: &str) -> Result<()> {
         }
         "piper" => {
             let _ = std::fs::remove_dir_all(d.join("piper"));
+        }
+        "whisper" => {
+            let _ = std::fs::remove_file(d.join(exe("whisperfile")));
+            let _ = std::fs::remove_dir_all(d.join("whisper"));
         }
         _ => bail!("outil inconnu"),
     }

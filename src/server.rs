@@ -205,6 +205,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/devices", get(|| async { Json(json!(crate::audio::output::list_devices())) }))
         .route("/sorties", get(|| async { Json(json!(blocking(crate::audio::cue::devices).await)) }))
         .route("/telegram/essai", post(telegram_try))
+        .route("/retranscrire", post(transcribe_add))
+        .route("/retranscrire/etat", get(|| async { Json(json!(crate::transcribe::state())) }))
+        .route("/retranscriptions", get(transcripts_search))
+        .route("/retranscription", get(transcript_get))
         .route("/rds/essai", post(rds_try))
         .route("/interventions", get(vt_list))
         .route("/interventions/enregistrer", post(vt_start))
@@ -2217,6 +2221,39 @@ async fn rds_try(State(app): S, me: Me) -> R {
     let t2 = text.clone();
     blocking(move || crate::rds::send(&f, &t2, &title, &artist, &s.station_name)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
     Ok(Json(json!({ "sent": text })))
+}
+
+// ------------------------------------------------------------------ Retranscription
+
+async fn transcribe_add(State(app): S, me: Me, Json(r): Json<PathReq>) -> R {
+    need(&me, Role::Host)?;
+    if !app.settings().features.transcription.enabled {
+        return Err(ApiErr(StatusCode::BAD_REQUEST, "la retranscription n'est pas activée (Réglages → Fonctions)".into()));
+    }
+    let p = std::path::PathBuf::from(&r.path);
+    // seulement les enregistrements de l'antenne et les fichiers de la bibliothèque
+    let known = crate::recorder::is_recording(&app, &p) || library::get_track_by_path(&app.db, &r.path).is_some();
+    if !known || !p.is_file() {
+        return Err(ApiErr(StatusCode::FORBIDDEN, "fichier non retranscriptible".into()));
+    }
+    crate::transcribe::enqueue(p);
+    Ok(Json(json!(crate::transcribe::state())))
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    #[serde(default)]
+    q: String,
+}
+
+async fn transcripts_search(State(app): S, Query(q): Query<SearchQuery>) -> R {
+    let a = app.clone();
+    let v = blocking(move || crate::transcribe::search(&a, &q.q)).await?;
+    Ok(Json(json!(v)))
+}
+
+async fn transcript_get(State(app): S, Query(q): Query<FileQuery>) -> R {
+    Ok(Json(json!({ "text": crate::transcribe::get(&app, &q.path) })))
 }
 
 async fn external_backup(State(app): S, me: Me) -> R {
