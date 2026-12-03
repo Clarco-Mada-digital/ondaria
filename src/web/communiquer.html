@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#14110d">
+<title>{{STATION}} · Écrire à la radio</title>
+<style>
+:root{--bg:#14110d;--bg2:#1c1813;--card:rgba(255,255,255,.04);--line:rgba(255,255,255,.09);--ink:#f5ecdc;--ink2:#a99a82;--accent:#f0a73a;--accent2:#ff7a45;--ok:#5fd38a;--err:#ff6b5f;--shadow:0 30px 80px rgba(0,0,0,.45)}
+@media (prefers-color-scheme:light){:root{--bg:#f7f1e7;--bg2:#efe6d6;--card:rgba(255,255,255,.75);--line:rgba(60,40,10,.12);--ink:#2a2118;--ink2:#7b6b55;--accent:#d9861a;--accent2:#e8592a;--shadow:0 30px 70px rgba(80,50,10,.15)}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink);min-height:100vh;
+  background-image:radial-gradient(900px 500px at 85% -10%,color-mix(in srgb,var(--accent2) 22%,transparent),transparent 60%),radial-gradient(700px 500px at -10% 10%,color-mix(in srgb,var(--accent) 18%,transparent),transparent 60%);background-attachment:fixed;
+  padding:max(20px,env(safe-area-inset-top)) 16px 40px}
+main{max-width:560px;margin:0 auto}
+header{text-align:center;padding:18px 0 22px}
+.live{display:inline-flex;align-items:center;gap:8px;font-size:.72rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);border:1px solid color-mix(in srgb,var(--accent) 30%,transparent);padding:6px 12px;border-radius:999px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--accent2);box-shadow:0 0 0 0 var(--accent2);animation:pulse 1.8s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent2) 70%,transparent)}70%{box-shadow:0 0 0 10px transparent}100%{box-shadow:0 0 0 0 transparent}}
+h1{font-size:clamp(1.8rem,7vw,2.6rem);line-height:1.05;margin:14px 0 8px;letter-spacing:-.02em;background:linear-gradient(100deg,var(--ink) 30%,var(--accent) 75%,var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.welcome{color:var(--ink2);margin:0 auto;max-width:440px;line-height:1.5}
+.wave{display:flex;justify-content:center;align-items:flex-end;gap:4px;height:34px;margin:16px 0 0}
+.wave i{width:4px;border-radius:4px;background:linear-gradient(var(--accent2),var(--accent));animation:eq 1.1s ease-in-out infinite;opacity:.85}
+@keyframes eq{0%,100%{height:6px}50%{height:var(--h)}}
+@media (prefers-reduced-motion:reduce){.wave i,.dot{animation:none}.wave i{height:var(--h)}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:24px;padding:22px;box-shadow:var(--shadow);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.step{display:flex;align-items:center;gap:10px;font-weight:700;font-size:.95rem;margin:4px 0 12px}
+.step b{display:grid;place-items:center;width:24px;height:24px;border-radius:50%;font-size:.75rem;background:color-mix(in srgb,var(--accent) 20%,transparent);color:var(--accent)}
+.kinds{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px;margin-bottom:22px}
+.kind{position:relative;cursor:pointer}
+.kind input{position:absolute;opacity:0;pointer-events:none}
+.kind span{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;padding:14px 8px;border-radius:16px;border:1.5px solid var(--line);background:var(--bg2);font-size:.85rem;font-weight:600;transition:.18s;min-height:86px;justify-content:center}
+.kind em{font-style:normal;font-size:1.6rem;line-height:1;transition:transform .2s}
+.kind:hover span{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+.kind input:checked+span{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,var(--bg2));box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 15%,transparent)}
+.kind input:checked+span em{transform:scale(1.18)}
+.kind input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
+.f{display:flex;flex-direction:column;gap:6px;margin:0 0 14px;flex:1;min-width:0}
+.f>span{font-size:.82rem;font-weight:600;color:var(--ink2)}
+.f small{color:var(--ink2);font-size:.75rem}
+input,select,textarea{font:inherit;font-size:16px;width:100%;padding:13px 14px;border-radius:14px;border:1.5px solid var(--line);background:var(--bg2);color:var(--ink);transition:border-color .15s,box-shadow .15s;-webkit-appearance:none;appearance:none}
+textarea{resize:vertical;min-height:150px;line-height:1.5}
+input:focus,textarea:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 16%,transparent)}
+.row{display:flex;gap:12px}
+@media (max-width:420px){.row{flex-direction:column;gap:0}}
+.count{align-self:flex-end;font-size:.75rem;color:var(--ink2);font-variant-numeric:tabular-nums}
+.count.near{color:var(--accent2)}
+.stepper{display:flex;align-items:center;border:1.5px solid var(--line);border-radius:14px;background:var(--bg2);overflow:hidden}
+.stepper button{width:48px;height:48px;border:0;background:transparent;color:var(--ink);font-size:1.3rem;cursor:pointer}
+.stepper button:active{background:color-mix(in srgb,var(--accent) 15%,transparent)}
+.stepper input{border:0;text-align:center;background:transparent;padding:0;height:48px;box-shadow:none!important;font-weight:700}
+.price{display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:14px;background:color-mix(in srgb,var(--accent) 9%,transparent);border:1px dashed color-mix(in srgb,var(--accent) 40%,transparent);font-size:.88rem;margin:4px 0 16px}
+.price b{color:var(--accent)}
+.send{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:16px;border:0;border-radius:16px;font:inherit;font-weight:800;font-size:1.05rem;color:#1a1209;cursor:pointer;
+  background:linear-gradient(100deg,var(--accent),var(--accent2));box-shadow:0 12px 30px color-mix(in srgb,var(--accent2) 35%,transparent);transition:transform .12s,filter .15s}
+.send:hover{filter:brightness(1.06)}.send:active{transform:scale(.98)}
+.send:disabled{filter:grayscale(.6) brightness(.8);cursor:wait}
+.spin{width:18px;height:18px;border-radius:50%;border:2.5px solid rgba(0,0,0,.25);border-top-color:#1a1209;animation:r .8s linear infinite;display:none}
+.send:disabled .spin{display:block}
+@keyframes r{to{transform:rotate(360deg)}}
+.msg{margin:12px 0 0;text-align:center;font-size:.9rem;min-height:1.2em}
+.msg.err{color:var(--err)}
+.hp{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}
+.privacy{text-align:center;color:var(--ink2);font-size:.75rem;margin-top:14px;line-height:1.5}
+.done{text-align:center;padding:26px 8px}
+.check{width:84px;height:84px;margin:0 auto 18px;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--ok) 16%,transparent);animation:pop .5s cubic-bezier(.2,1.6,.4,1)}
+.check svg{width:44px;height:44px;stroke:var(--ok);stroke-width:3;fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:40;stroke-dashoffset:40;animation:draw .5s .25s forwards}
+@keyframes pop{from{transform:scale(.3);opacity:0}}
+@keyframes draw{to{stroke-dashoffset:0}}
+.done h2{margin:0 0 8px;font-size:1.5rem}
+.done p{color:var(--ink2);line-height:1.5;margin:0 0 20px}
+.ghost{background:transparent;border:1.5px solid var(--line);color:var(--ink);padding:12px 18px;border-radius:14px;font:inherit;font-weight:600;cursor:pointer}
+.closed{text-align:center;padding:30px 10px}
+.closed div{font-size:2.6rem;margin-bottom:10px}
+footer{text-align:center;color:var(--ink2);font-size:.75rem;margin-top:26px;opacity:.7}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <span class="live"><span class="dot"></span>À l’écoute</span>
+    <h1>{{STATION}}</h1>
+    <p class="welcome">{{WELCOME}}</p>
+    <div class="wave" aria-hidden="true" id="wave"></div>
+  </header>
+
+  <section class="card" id="card">
+    {{BODY}}
+  </section>
+  <footer>Propulsé par Ondaria</footer>
+</main>
+
+<template id="closed-tpl">
+  <div class="closed"><div>🎙️</div><h2>Messages fermés pour l’instant</h2><p class="welcome">La radio ne reçoit pas de messages en ce moment. Merci de réessayer un peu plus tard.</p></div>
+</template>
+
+<script>window.__CFG__={{CFG}};</script>
+<script>
+(function(){
+  // ondes animées de l'en-tête
+  var w=document.getElementById('wave');
+  for(var i=0;i<22;i++){var b=document.createElement('i');b.style.setProperty('--h',(10+Math.round(Math.abs(Math.sin(i*1.7))*24))+'px');b.style.animationDelay=(i*0.07).toFixed(2)+'s';w.appendChild(b);}
+  var cfg=window.__CFG__;
+  var card=document.getElementById('card');
+  if(!cfg.open){card.innerHTML=document.getElementById('closed-tpl').innerHTML;return;}
+  // icône selon le type de message
+  var ICONS=[['décès','🕊️'],['deces','🕊️'],['dédicace','🎵'],['dedicace','🎵'],['anniv','🎂'],['mariage','💍'],['naissance','👶'],['perdu','🔎'],['avis','📣'],['annonce','📣'],['communiqué','📢'],['communique','📢'],['emploi','💼'],['réunion','🤝'],['reunion','🤝']];
+  function icon(k){k=k.toLowerCase();for(var i=0;i<ICONS.length;i++)if(k.indexOf(ICONS[i][0])>=0)return ICONS[i][1];return '✉️';}
+  var kinds=document.getElementById('kinds');
+  cfg.kinds.forEach(function(k,i){
+    var l=document.createElement('label');l.className='kind';
+    var inp=document.createElement('input');inp.type='radio';inp.name='kind';inp.value=k;if(i===0)inp.checked=true;
+    var s=document.createElement('span');var em=document.createElement('em');em.textContent=icon(k);
+    s.appendChild(em);s.appendChild(document.createTextNode(k));l.appendChild(inp);l.appendChild(s);kinds.appendChild(l);
+  });
+  var f=document.getElementById('f'),t=f.elements.text,c=document.getElementById('count');
+  function cnt(){var n=t.value.length;c.textContent=n+' / '+cfg.max;c.className='count'+(n>cfg.max*0.9?' near':'');}
+  t.addEventListener('input',cnt);cnt();
+  var d=new Date();f.elements.wanted.min=new Date(d.getTime()-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+  var p=f.elements.passes;
+  document.getElementById('minus').onclick=function(){p.value=Math.max(1,(+p.value||1)-1);};
+  document.getElementById('plus').onclick=function(){p.value=Math.min(30,(+p.value||1)+1);};
+  var initial=card.innerHTML;
+  f.onsubmit=async function(e){
+    e.preventDefault();var b=f.querySelector('.send'),m=document.getElementById('m');b.disabled=true;m.textContent='';m.className='msg';
+    var data=Object.fromEntries(new FormData(f));data.passes=+data.passes||1;
+    try{
+      var r=await fetch('/public/communique',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+      var j=await r.json().catch(function(){return{};});
+      if(r.ok){
+        card.innerHTML='<div class="done"><div class="check"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><h2>Merci, c’est envoyé !</h2><p>Votre message est bien arrivé à la radio.<br>Il sera lu à l’antenne après validation.</p><button class="ghost" id="again">Envoyer un autre message</button></div>';
+        document.getElementById('again').onclick=function(){location.reload();};
+        window.scrollTo({top:0,behavior:'smooth'});
+      }else{m.textContent=j.error||'Envoi impossible, réessayez.';m.className='msg err';b.disabled=false;}
+    }catch(_){m.textContent='Pas de connexion. Vérifiez votre réseau et réessayez.';m.className='msg err';b.disabled=false;}
+  };
+})();
+</script>
+</body>
+</html>

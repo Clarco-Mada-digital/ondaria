@@ -1996,44 +1996,47 @@ fn html_escape(s: &str) -> String {
 async fn messages_form(State(app): S) -> Response {
     let s = app.settings();
     let f = s.features.messages;
-    let station = html_escape(&s.station_name);
-    let body = if !f.enabled || !f.open {
-        format!("<h1>{station}</h1><p>Les messages ne sont pas ouverts pour le moment. Merci de réessayer plus tard.</p>")
+    let open = f.enabled && f.open;
+    let price = if f.price > 0 {
+        format!("<div class=\"price\">💳 <span>Tarif : <b>{} {}</b> par passage, à régler auprès de la radio.</span></div>", f.price, html_escape(&f.currency))
     } else {
-        let kinds: String = f.kinds.iter().map(|k| format!("<option>{}</option>", html_escape(k))).collect();
-        let price = if f.price > 0 { format!("<p class=\"small\">Tarif : {} {} par passage, à régler auprès de la radio.</p>", f.price, html_escape(&f.currency)) } else { String::new() };
+        String::new()
+    };
+    let body = if open {
         format!(
-            r#"<h1>{station}</h1><p>{welcome}</p>{price}
-<form id="f">
-<label>Type<select name="kind">{kinds}</select></label>
-<label>Votre nom<input name="name" required maxlength="80" autocomplete="name"></label>
-<label>Téléphone (pour vous joindre si besoin)<input name="contact" maxlength="80" inputmode="tel" autocomplete="tel"></label>
-<label>Votre texte<textarea name="text" required rows="7" maxlength="{max}"></textarea></label>
-<div class="row"><label>À diffuser le<input type="date" name="wanted"></label><label>Nombre de passages<input type="number" name="passes" min="1" max="30" value="1"></label></div>
-<input name="site" class="hp" tabindex="-1" autocomplete="off">
-<button>Envoyer</button><p id="m"></p></form>
-<script>
-document.getElementById('f').onsubmit=async(e)=>{{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;
-const d=Object.fromEntries(new FormData(e.target));d.passes=+d.passes||1;
-const r=await fetch('/public/communique',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(d)}});
-const j=await r.json().catch(()=>({{}}));const m=document.getElementById('m');
-if(r.ok){{e.target.innerHTML='<p class="ok">✓ Merci ! Votre message a bien été reçu. La radio le lira après validation.</p>';}}
-else{{m.textContent=j.error||'Envoi impossible';m.className='err';b.disabled=false;}}}};
-</script>"#,
-            welcome = html_escape(&f.welcome),
+            r#"<form id="f" novalidate>
+  <div class="step"><b>1</b> Quel type de message ?</div>
+  <div class="kinds" id="kinds" role="radiogroup"></div>
+  <div class="step"><b>2</b> Votre message</div>
+  <label class="f"><span>Votre texte</span><textarea name="text" required maxlength="{max}" placeholder="Écrivez ici le message à lire à l’antenne…"></textarea><span class="count" id="count"></span></label>
+  <div class="row">
+    <label class="f"><span>À diffuser à partir du</span><input type="date" name="wanted"><small>Laissez vide : dès que possible</small></label>
+    <label class="f"><span>Nombre de passages</span><div class="stepper"><button type="button" id="minus" aria-label="Moins">−</button><input type="number" name="passes" min="1" max="30" value="1" inputmode="numeric"><button type="button" id="plus" aria-label="Plus">+</button></div></label>
+  </div>
+  {price}
+  <div class="step"><b>3</b> Vos coordonnées</div>
+  <div class="row">
+    <label class="f"><span>Votre nom</span><input name="name" required maxlength="80" autocomplete="name" placeholder="Prénom et nom"></label>
+    <label class="f"><span>Téléphone</span><input name="contact" maxlength="80" inputmode="tel" autocomplete="tel" placeholder="Pour vous joindre si besoin"></label>
+  </div>
+  <input name="site" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
+  <button class="send" type="submit"><span class="spin"></span>Envoyer à la radio</button>
+  <p class="msg" id="m" role="status"></p>
+  <p class="privacy">🔒 Vos coordonnées restent à la radio et ne servent qu’à vous recontacter au sujet de ce message.</p>
+</form>"#,
             max = f.max_length
         )
+    } else {
+        String::new()
     };
-    let page = format!(
-        r#"<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{station} · Message à la radio</title>
-<style>body{{font-family:system-ui,sans-serif;background:#14110d;color:#f3ead9;margin:0;padding:20px;display:flex;justify-content:center}}
-main{{width:100%;max-width:520px}}h1{{color:#e8a33d;font-size:1.5rem}}label{{display:flex;flex-direction:column;gap:6px;margin:12px 0;font-size:.9rem;flex:1}}
-input,select,textarea{{font:inherit;font-size:16px;padding:10px;border-radius:10px;border:1px solid #3a332a;background:#1d1914;color:inherit}}
-button{{font:inherit;font-weight:700;width:100%;padding:14px;border:0;border-radius:12px;background:#e8a33d;color:#14110d;margin-top:8px}}
-.row{{display:flex;gap:12px}}.hp{{position:absolute;left:-9999px}}.ok{{color:#7bd389;font-size:1.1rem}}.err{{color:#ff6b5f}}.small{{font-size:.85rem;color:#a89a83}}</style>
-</head><body><main>{body}</main></body></html>"#
-    );
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response()
+    // configuration pour le script de la page (JSON sûr dans une balise <script>)
+    let cfg = json!({ "open": open, "kinds": f.kinds, "max": f.max_length }).to_string().replace('<', "\\u003c");
+    let page = include_str!("web/communiquer.html")
+        .replace("{{STATION}}", &html_escape(&s.station_name))
+        .replace("{{WELCOME}}", &html_escape(if open { &f.welcome } else { "" }))
+        .replace("{{CFG}}", &cfg)
+        .replace("{{BODY}}", &body);
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], page).into_response()
 }
 
 async fn messages_submit(State(app): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, h: HeaderMap, Json(s): Json<crate::messages::Submission>) -> R {
