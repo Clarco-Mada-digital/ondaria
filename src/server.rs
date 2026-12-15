@@ -259,6 +259,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/desktop/montrer", post(desktop_reveal))
         .route("/outils", get(tools_status))
         .route("/outils/{id}", post(tools_install).delete(tools_remove))
+        .route("/voix-dossier", get(voices_dir_get).post(voices_dir_set))
+        .route("/voix-dossier/ouvrir", post(voices_dir_open))
         .route("/voix", get(voices_list))
         .route("/voix/{key}", post(voice_install).delete(voice_remove))
         .route("/studio/meta", get(studio_meta))
@@ -2806,6 +2808,57 @@ async fn tools_remove(State(app): S, me: Me, AxPath(id): AxPath<String>) -> R {
     need(&me, Role::Admin)?;
     let d = app.data_dir.clone();
     blocking(move || crate::tools::uninstall(&d, &id)).await?;
+    ok()
+}
+
+fn voices_dir_info(d: &std::path::Path) -> Value {
+    let cur = crate::tools::voices_dir(d);
+    let def = crate::tools::default_voices_dir(d);
+    let bytes = crate::tools::dir_size(&cur);
+    json!({ "path": cur.to_string_lossy(), "default": def.to_string_lossy(), "custom": cur != def,
+            "size_mb": (bytes as f64 / 1e5).round() / 10.0 })
+}
+
+async fn voices_dir_get(State(app): S) -> R {
+    let d = app.data_dir.clone();
+    Ok(Json(blocking(move || voices_dir_info(&d)).await))
+}
+
+#[derive(Deserialize)]
+struct VoicesDirReq {
+    #[serde(default)]
+    path: String,
+    #[serde(default, rename = "move")]
+    move_files: bool,
+}
+
+/// Change le dossier des voix (chemin vide = dossier d'Ondaria).
+async fn voices_dir_set(State(app): S, me: Me, Json(r): Json<VoicesDirReq>) -> R {
+    need(&me, Role::Admin)?;
+    let d = app.data_dir.clone();
+    let res = blocking(move || {
+        let target = if r.path.trim().is_empty() { None } else { Some(crate::tools::expand_home(&r.path)) };
+        crate::tools::set_voices_dir(&d, target, r.move_files).map(|rep| {
+            let mut v = voices_dir_info(&d);
+            v["report"] = json!(rep);
+            v
+        })
+    })
+    .await
+    .map_err(|e| ApiErr(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(res))
+}
+
+/// Ouvre le dossier des voix dans le gestionnaire de fichiers — seulement
+/// depuis cet ordinateur même (pas à travers un tunnel).
+async fn voices_dir_open(State(app): S, me: Me, ConnectInfo(addr): ConnectInfo<SocketAddr>, h: HeaderMap) -> R {
+    need(&me, Role::Admin)?;
+    if !is_local(&addr, &h) {
+        return Err(ApiErr(StatusCode::FORBIDDEN, "à ouvrir depuis l'ordinateur d'Ondaria".into()));
+    }
+    let dir = crate::tools::voices_dir(&app.data_dir);
+    let _ = std::fs::create_dir_all(&dir);
+    crate::open_browser(&dir.to_string_lossy());
     ok()
 }
 

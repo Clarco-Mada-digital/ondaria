@@ -331,8 +331,154 @@ pub fn piper(data_dir: &Path, force: bool) -> Result<PathBuf> {
 pub const DEFAULT_VOICE: &str = "fr_FR-siwis-medium";
 const VOICES_BASE: &str = "https://huggingface.co/rhasspy/piper-voices/resolve/main/";
 
+/// Dossier des voix : « outils/voix », ou celui choisi par l'utilisateur
+/// (outils/emplacements.json), par exemple un dossier partagé avec d'autres
+/// programmes (Orbit…) pour ne garder qu'un exemplaire de chaque voix.
 pub fn voices_dir(data_dir: &Path) -> PathBuf {
+    chosen_voices_dir(data_dir).unwrap_or_else(|| default_voices_dir(data_dir))
+}
+
+pub fn default_voices_dir(data_dir: &Path) -> PathBuf {
     dir(data_dir).join("voix")
+}
+
+fn places_file(data_dir: &Path) -> PathBuf {
+    dir(data_dir).join("emplacements.json")
+}
+
+fn chosen_voices_dir(data_dir: &Path) -> Option<PathBuf> {
+    let s = std::fs::read_to_string(places_file(data_dir)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
+    let p = PathBuf::from(v.get("voix")?.as_str()?.trim());
+    p.is_absolute().then_some(p)
+}
+
+/// « ~/x » → dossier personnel ; un chemin relatif est refusé plus loin.
+pub fn expand_home(raw: &str) -> PathBuf {
+    let raw = raw.trim();
+    match raw.strip_prefix("~/").or(if raw == "~" { Some("") } else { None }) {
+        Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+        None => PathBuf::from(raw),
+    }
+}
+
+#[derive(Serialize, Default, Debug)]
+pub struct MoveReport {
+    pub moved: u32,
+    pub deduplicated: u32,
+    pub saved_bytes: u64,
+    pub conflicts: Vec<String>,
+}
+
+/// Change le dossier des voix. `target` None = revenir à « outils/voix ».
+/// `move_files` : fusionne l'ancien dossier dans le nouveau. Un fichier déjà
+/// présent à l'arrivée (même nom, même taille) n'est pas recopié : l'original
+/// est supprimé. Un fichier de même nom mais différent n'est jamais écrasé ; il
+/// reste à sa place et il est signalé. Sans `move_files`, le dossier est
+/// utilisé tel quel (les voix d'un autre programme, par exemple).
+pub fn set_voices_dir(data_dir: &Path, target: Option<PathBuf>, move_files: bool) -> Result<MoveReport> {
+    let current = voices_dir(data_dir);
+    let default = default_voices_dir(data_dir);
+    let target = target.unwrap_or_else(|| default.clone());
+    anyhow::ensure!(target.is_absolute(), "indiquez un chemin complet (par exemple ~/.local/share/voix-piper)");
+    anyhow::ensure!(target.parent().is_some(), "la racine du disque ne peut pas servir de dossier");
+    anyhow::ensure!(target != current, "c'est déjà ce dossier");
+    anyhow::ensure!(!target.starts_with(&current) && !current.starts_with(&target), "le nouveau dossier ne peut pas être à l'intérieur de l'actuel (ni l'inverse)");
+    // Un lien symbolique peut cacher le même dossier : déplacer prendrait
+    // chaque voix pour son propre doublon et la supprimerait.
+    let (rt, rc) = (real_path(&target), real_path(&current));
+    anyhow::ensure!(rt != rc, "c'est déjà ce dossier (par un lien symbolique)");
+    anyhow::ensure!(!rt.starts_with(&rc) && !rc.starts_with(&rt), "le nouveau dossier ne peut pas être à l'intérieur de l'actuel (ni l'inverse)");
+    std::fs::create_dir_all(&target).with_context(|| format!("impossible de créer {}", target.display()))?;
+    let mut report = MoveReport::default();
+    if move_files && current.is_dir() {
+        merge_into(&current, &target, &current, &mut report)?;
+    }
+    let file = places_file(data_dir);
+    let mut v: serde_json::Value = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| serde_json::json!({}));
+    if !v.is_object() {
+        v = serde_json::json!({});
+    }
+    if target == default {
+        v.as_object_mut().unwrap().remove("voix");
+    } else {
+        v["voix"] = serde_json::json!(target.to_string_lossy());
+    }
+    std::fs::create_dir_all(dir(data_dir))?;
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&v)?)?;
+    std::fs::rename(&tmp, &file)?;
+    Ok(report)
+}
+
+/// Chemin réel (liens résolus), même si la fin du chemin n'existe pas encore.
+fn real_path(p: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut cur = p.to_path_buf();
+    loop {
+        if let Ok(r) = std::fs::canonicalize(&cur) {
+            return rest.iter().rev().fold(r, |acc: PathBuf, n: &std::ffi::OsString| acc.join(n));
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                cur = parent.to_path_buf();
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
+/// Fichiers recalculés à la demande (cache du catalogue, réglages compatibles) :
+/// en cas de doublon, celui de l'arrivée suffit.
+fn disposable(name: &str) -> bool {
+    name == "catalogue.json" || name.ends_with(".compat.json")
+}
+
+fn merge_into(src: &Path, dst: &Path, base: &Path, report: &mut MoveReport) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    let mut entries: Vec<_> = std::fs::read_dir(src)?.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let (a, b) = (e.path(), dst.join(e.file_name()));
+        let name = e.file_name().to_string_lossy().to_string();
+        if !b.exists() {
+            move_entry(&a, &b)?;
+            report.moved += 1;
+        } else if a.is_dir() && b.is_dir() {
+            merge_into(&a, &b, base, report)?;
+        } else if a.is_file() && b.is_file() && (disposable(&name) || std::fs::metadata(&a)?.len() == std::fs::metadata(&b)?.len()) {
+            report.saved_bytes += std::fs::metadata(&a)?.len();
+            std::fs::remove_file(&a)?;
+            report.deduplicated += 1;
+        } else {
+            report.conflicts.push(a.strip_prefix(base).unwrap_or(&a).to_string_lossy().to_string());
+        }
+    }
+    if std::fs::read_dir(src).map(|mut r| r.next().is_none()).unwrap_or(false) {
+        let _ = std::fs::remove_dir(src);
+    }
+    Ok(())
+}
+
+/// Déplace un fichier ou un dossier, y compris vers un autre disque.
+fn move_entry(a: &Path, b: &Path) -> Result<()> {
+    if std::fs::rename(a, b).is_ok() {
+        return Ok(());
+    }
+    if a.is_dir() {
+        std::fs::create_dir_all(b)?;
+        for e in std::fs::read_dir(a)?.flatten() {
+            move_entry(&e.path(), &b.join(e.file_name()))?;
+        }
+        std::fs::remove_dir(a)?;
+    } else {
+        let part = b.with_extension("partiel");
+        std::fs::copy(a, &part)?;
+        std::fs::rename(&part, b)?;
+        std::fs::remove_file(a)?;
+    }
+    Ok(())
 }
 
 /// « fr_FR-siwis-medium » → « fr/fr_FR/siwis/medium/fr_FR-siwis-medium »
@@ -529,7 +675,7 @@ pub struct ToolStatus {
     pub size_mb: f64,
 }
 
-fn dir_size(p: &Path) -> u64 {
+pub fn dir_size(p: &Path) -> u64 {
     if p.is_file() {
         return std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     }
@@ -652,6 +798,43 @@ mod tests {
     fn chemins_des_voix() {
         assert_eq!(voice_remote_path("fr_FR-siwis-medium").unwrap(), "fr/fr_FR/siwis/medium/fr_FR-siwis-medium");
         assert_eq!(voice_remote_path("en_US-libritts_r-medium").unwrap(), "en/en_US/libritts_r/medium/en_US-libritts_r-medium");
+    }
+    #[test]
+    fn dossier_des_voix_partage() {
+        let base = std::env::temp_dir().join(format!("ondaria-voix-{}", crate::rules::rand_u64()));
+        let data = base.join("data");
+        let shared = base.join("partage");
+        let own = default_voices_dir(&data);
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(own.join("a.onnx"), "1234").unwrap(); // doublon
+        std::fs::write(shared.join("a.onnx"), "1234").unwrap();
+        std::fs::write(own.join("b.onnx"), "xx").unwrap(); // déplacé
+        std::fs::write(own.join("c.onnx"), "propre").unwrap(); // conflit
+        std::fs::write(shared.join("c.onnx"), "autre version").unwrap();
+        std::fs::write(own.join("catalogue.json"), "[1]").unwrap(); // jetable
+        std::fs::write(shared.join("catalogue.json"), "[1,2]").unwrap();
+        assert!(set_voices_dir(&data, Some(PathBuf::from("relatif")), true).is_err());
+        assert!(set_voices_dir(&data, Some(own.join("sous")), true).is_err());
+        let r = set_voices_dir(&data, Some(shared.clone()), true).unwrap();
+        assert_eq!((r.moved, r.deduplicated), (1, 2));
+        assert_eq!(r.conflicts, vec!["c.onnx".to_string()]);
+        assert_eq!(voices_dir(&data), shared);
+        assert_eq!(std::fs::read_to_string(shared.join("c.onnx")).unwrap(), "autre version");
+        assert!(own.join("c.onnx").exists() && !own.join("a.onnx").exists());
+        // un lien symbolique vers le partage n'est pas un autre dossier
+        #[cfg(unix)]
+        {
+            let link = base.join("lien");
+            std::os::unix::fs::symlink(&shared, &link).unwrap();
+            assert!(set_voices_dir(&data, Some(link), true).is_err());
+            assert!(shared.join("b.onnx").exists());
+        }
+        // retour au dossier par défaut, sans déplacer : le partage reste intact
+        set_voices_dir(&data, None, false).unwrap();
+        assert_eq!(voices_dir(&data), own);
+        assert!(shared.join("b.onnx").exists());
+        let _ = std::fs::remove_dir_all(base);
     }
     #[test]
     fn zip_et_tar() {

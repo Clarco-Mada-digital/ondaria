@@ -258,6 +258,33 @@
       loadMeta();
     }
   }
+  // Dossier des voix : partageable avec d'autres programmes (Orbit…)
+  let vdir = $state(null);
+  let vdirInput = $state('');
+  let vdirMsg = $state('');
+  async function loadVoicesDir() {
+    vdir = await get('/voix-dossier').catch(() => null);
+  }
+  async function setVoicesDir(path, move) {
+    if (!path && !confirm('Revenir au dossier des voix d’Ondaria ? Les voix du dossier choisi restent où elles sont.')) return;
+    toolBusy = 'voix-dossier';
+    vdirMsg = move ? 'Déplacement…' : '';
+    try {
+      const r = await act(() => post('/voix-dossier', { path, move }));
+      vdir = r;
+      const rep = r.report || {};
+      const bits = [];
+      if (rep.moved) bits.push(`${rep.moved} fichier(s) déplacé(s)`);
+      if (rep.deduplicated) bits.push(`${rep.deduplicated} doublon(s) supprimé(s), ${Math.round(rep.saved_bytes / 1e6)} Mo libérés`);
+      if (rep.conflicts?.length) bits.push(`laissés en place (contenu différent) : ${rep.conflicts.join(', ')}`);
+      vdirMsg = bits.join(' · ') || 'Dossier enregistré.';
+      vdirInput = '';
+    } catch { vdirMsg = ''; } finally {
+      toolBusy = '';
+      loadTools();
+      loadMeta();
+    }
+  }
   async function removeTool(t) {
     if (!confirm(`Supprimer ${t.name} ? (il sera retéléchargé au besoin)`)) return;
     await act(() => del(`/outils/${t.id}`));
@@ -274,7 +301,7 @@
   });
   $effect(() => {
     if (tab === 'voix' && !catalogue) loadCatalogue();
-    if (tab === 'outils') loadTools();
+    if (tab === 'outils') { loadTools(); loadVoicesDir(); }
   });
 </script>
 
@@ -539,7 +566,24 @@
           {/if}
         </div>
       {/each}
-      <div class="small muted">Tout est rangé dans le dossier des données d’Ondaria (sous-dossier « outils ») : il suffit de le copier pour une installation portable. Rien n’est installé dans le système, et rien n’est demandé à Python.</div>
+      {#if vdir}
+        <div class="panel col">
+          <div><b>Dossier des voix</b> {#if vdir.custom}<span class="chip small">dossier choisi</span>{/if}</div>
+          <div class="small muted">Où sont rangées les voix Piper (.onnx). Choisissez un dossier commun à vos autres programmes (Orbit…) pour ne garder qu’un exemplaire de chaque voix sur l’ordinateur.</div>
+          <div class="tiny muted mono ellipsis">{vdir.path} · {vdir.size_mb} Mo</div>
+          {#if isAdmin}
+            <div class="row wrap">
+              <input class="grow" style="min-width:220px" placeholder="~/.local/share/voix-piper" bind:value={vdirInput} aria-label="Nouveau dossier des voix" />
+              <button disabled={!!toolBusy || !vdirInput.trim()} title="Déplace les voix actuelles ; une voix déjà présente n’est pas recopiée" onclick={() => setVoicesDir(vdirInput.trim(), true)}>Déplacer les voix ici</button>
+              <button class="ghost" disabled={!!toolBusy || !vdirInput.trim()} title="Utilise les voix déjà présentes dans ce dossier, sans rien déplacer" onclick={() => setVoicesDir(vdirInput.trim(), false)}>Utiliser tel quel</button>
+              <button class="ghost" onclick={() => act(() => post('/voix-dossier/ouvrir'))}><Icon name="folder" size={14} /> Ouvrir</button>
+              {#if vdir.custom}<button class="ghost" disabled={!!toolBusy} onclick={() => setVoicesDir('', false)}>Par défaut</button>{/if}
+            </div>
+            {#if vdirMsg}<div class="small">{vdirMsg}</div>{/if}
+          {/if}
+        </div>
+      {/if}
+      <div class="small muted">Tout est rangé dans le dossier des données d’Ondaria (sous-dossier « outils ») : il suffit de le copier pour une installation portable. Rien n’est installé dans le système, et rien n’est demandé à Python. Seul le dossier des voix peut être placé ailleurs.</div>
     </div>
   {/if}
 </div>
