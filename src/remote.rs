@@ -4,7 +4,7 @@
 
 use crate::app::App;
 use crate::models::{Source, SourceOrigin, K_SOURCES};
-use crate::rules::source_dir;
+use crate::rules::{cache_dir, source_dir};
 use anyhow::{Context, Result};
 use chrono::{Local, NaiveDateTime, NaiveTime};
 use serde::Serialize;
@@ -53,10 +53,44 @@ fn hm(s: &str) -> Option<NaiveTime> {
 /// Une publication datée d'aujourd'hui est-elle déjà dans le cache ?
 pub fn has_today(app: &App, s: &Source) -> bool {
     let today = Local::now().date_naive();
-    let dir = source_dir(&app.data_dir, s);
+    let dir = cache_dir(&app.data_dir, s);
     crate::rules::list_files(&dir, false)
         .iter()
         .any(|p| crate::rules::detect_dates(&p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), &[]).contains(&today))
+}
+
+/// Celle du lien prioritaire est-elle arrivée ? (Celle d'un lien de secours ne
+/// suffit pas : on continue de regarder si le premier publie à son tour.)
+fn has_today_first(app: &App, s: &Source) -> bool {
+    if !s.ordered_links() {
+        return has_today(app, s);
+    }
+    let first = s.urls.iter().map(|u| u.trim()).find(|u| !u.is_empty()).unwrap_or("");
+    provided(&cache_dir(&app.data_dir, s), s, first)
+}
+
+/// Ce lien a-t-il déjà donné quelque chose pour maintenant ?
+/// - page ou chaîne : une publication assez récente (« Date de publication »
+///   de la source, sinon aujourd'hui) ;
+/// - playlist parcourue : un fichier arrivé aujourd'hui.
+fn provided(dir: &Path, s: &Source, url: &str) -> bool {
+    let today = Local::now().date_naive();
+    let from = crate::rules::link_origins(dir);
+    let recent = crate::links::order_for(s, url) == "recent";
+    let oldest = today - chrono::Duration::days(backup_age(s) as i64 - 1);
+    crate::rules::list_files(dir, false).iter().filter(|p| from.get(&crate::rules::file_name(p)).is_some_and(|u| u == url)).any(|p| {
+        if is_direct_audio(url) {
+            return true;
+        }
+        let arrived = || std::fs::metadata(p).and_then(|m| m.modified()).ok().map(|t| chrono::DateTime::<Local>::from(t).date_naive());
+        let date = if recent { crate::rules::detect_dates(&crate::rules::file_name(p), &[]).into_iter().next().or_else(arrived) } else { arrived() };
+        date.is_some_and(|d| d >= if recent { oldest } else { today })
+    })
+}
+
+/// Âge accepté pour dire qu'un lien « a quelque chose » (jours).
+fn backup_age(s: &Source) -> u32 {
+    s.link_max_age_days.max(1)
 }
 
 /// Rythme « automatique » : d'après l'écart habituel entre deux publications
@@ -64,7 +98,7 @@ pub fn has_today(app: &App, s: &Source) -> bool {
 /// vérifiée toutes les 3 h, une hebdomadaire toutes les 12 h ; sans historique,
 /// toutes les 3 h. Jamais plus d'une fois par heure.
 pub fn auto_every_min(app: &App, s: &Source) -> u32 {
-    let dir = source_dir(&app.data_dir, s);
+    let dir = cache_dir(&app.data_dir, s);
     let mut days: Vec<chrono::NaiveDate> = crate::rules::list_files(&dir, false)
         .iter()
         .filter_map(|p| crate::rules::detect_dates(&p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), &[]).into_iter().next())
@@ -113,7 +147,7 @@ pub fn plan(app: &App, s: &Source, now: NaiveDateTime) -> (bool, String) {
     let t = now.time();
     let (every, auto) = every_min(app, s);
     let tomorrow = at("demain");
-    if s.one_per_day && has_today(app, s) {
+    if s.one_per_day && has_today_first(app, s) {
         return (false, format!("publication du jour reçue ✓ — prochaine vérification {tomorrow}"));
     }
     if let Some(f) = from {
@@ -127,6 +161,10 @@ pub fn plan(app: &App, s: &Source, now: NaiveDateTime) -> (bool, String) {
         }
     }
     let last = NaiveDateTime::parse_from_str(&st.at, "%Y-%m-%dT%H:%M:%S").ok();
+    // Dossier avec liens de secours : le contenu utile change avec la date
+    if s.folder_backup() && last.is_some_and(|l| l.date() < now.date()) {
+        return (true, "nouvelle journée".into());
+    }
     let rhythm = if auto { format!(" (automatique : toutes les {})", fmt_every(every)) } else { String::new() };
     match last {
         Some(l) if now < l + chrono::Duration::minutes(every as i64) => {
@@ -163,7 +201,7 @@ pub fn refresh_all(app: &App) {
     crate::online::prune(app);
     let now = Local::now().naive_local();
     let sources: Vec<Source> = app.db.doc_list_typed(K_SOURCES);
-    for s in sources.iter().filter(|s| s.origin != SourceOrigin::Folder) {
+    for s in sources.iter().filter(|s| s.is_remote()) {
         let (due, _) = plan(app, s, now);
         if due {
             let _ = refresh_now(app, s);
@@ -192,14 +230,19 @@ pub fn tag_sources(app: &App) {
 
 pub fn tag_source(app: &App, s: &Source, old: Option<&str>) {
     let cat = crate::library::category_for(&app.db, &s.category, &s.kind);
-    let dir = source_dir(&app.data_dir, s);
-    match crate::library::tag_dir(&app.db, &dir, s.recursive, &cat, old) {
-        Ok(n) if n > 0 => {
-            tracing::info!("source « {} » : {n} titre(s) rangé(s) dans « {cat} »", s.name);
-            app.wake_analyzer();
+    let mut dirs = vec![(source_dir(&app.data_dir, s), s.recursive)];
+    if s.folder_backup() {
+        dirs.push((cache_dir(&app.data_dir, s), false));
+    }
+    for (dir, recursive) in dirs {
+        match crate::library::tag_dir(&app.db, &dir, recursive, &cat, old) {
+            Ok(n) if n > 0 => {
+                tracing::info!("source « {} » : {n} titre(s) rangé(s) dans « {cat} »", s.name);
+                app.wake_analyzer();
+            }
+            Err(e) => tracing::warn!("source « {} » : catégorie : {e:#}", s.name),
+            _ => {}
         }
-        Err(e) => tracing::warn!("source « {} » : catégorie : {e:#}", s.name),
-        _ => {}
     }
 }
 
@@ -242,10 +285,10 @@ pub fn copy_files(files: &[std::path::PathBuf], dest: &Path) -> Result<usize> {
 /// (le cache, lui, est nettoyé automatiquement).
 pub fn archive(app: &App, s: &Source) {
     let dest = s.archive_dir.trim();
-    if dest.is_empty() || s.origin == SourceOrigin::Folder {
+    if dest.is_empty() || !s.is_remote() {
         return;
     }
-    let files = crate::rules::list_files(&source_dir(&app.data_dir, s), false);
+    let files = crate::rules::list_files(&cache_dir(&app.data_dir, s), false);
     match copy_files(&files, Path::new(dest)) {
         Ok(n) if n > 0 => tracing::info!("source « {} » : {n} fichier(s) copié(s) dans {dest}", s.name),
         Err(e) => tracing::warn!("source « {} » : copie dans {dest} : {e:#}", s.name),
@@ -256,7 +299,7 @@ pub fn archive(app: &App, s: &Source) {
 /// Vérifie une source tout de suite et enregistre le résultat.
 pub fn refresh_now(app: &App, s: &Source) -> Result<usize, String> {
     let r = refresh(app, s);
-    if matches!(r, Ok(n) if n > 0) {
+    if matches!(r, Ok((n, _)) if n > 0) {
         tag_source(app, s, None);
     }
     archive(app, s);
@@ -264,11 +307,14 @@ pub fn refresh_now(app: &App, s: &Source) -> Result<usize, String> {
         warn_if_blocked(app, s, &format!("{e:#}"));
     }
     let st = match &r {
-        Ok(n) => RemoteStatus { at: crate::db::now_str(), ok: true, message: format!("{n} nouveau(x) fichier(s)"), files: count(app, s) },
+        Ok((n, note)) => {
+            let message = if note.is_empty() { format!("{n} nouveau(x) fichier(s)") } else { format!("{n} nouveau(x) fichier(s) — {note}") };
+            RemoteStatus { at: crate::db::now_str(), ok: true, message, files: count(app, s) }
+        }
         Err(e) => RemoteStatus { at: crate::db::now_str(), ok: false, message: format!("{e:#} — le cache local reste utilisé"), files: count(app, s) },
     };
     app.db.kv_set(&format!("remote:{}", s.id), &serde_json::to_string(&st).unwrap_or_default());
-    r.map_err(|e| format!("{e:#}"))
+    r.map(|(n, _)| n).map_err(|e| format!("{e:#}"))
 }
 
 /// YouTube refuse parfois temporairement les téléchargements (« Sign in to
@@ -297,32 +343,98 @@ fn warn_if_blocked(app: &App, s: &Source, err: &str) {
 }
 
 fn count(app: &App, s: &Source) -> usize {
-    crate::rules::list_files(&source_dir(&app.data_dir, s), false).len()
+    crate::rules::list_files(&cache_dir(&app.data_dir, s), false).len()
 }
 
-pub fn refresh(app: &App, s: &Source) -> Result<usize> {
-    let dir = source_dir(&app.data_dir, s);
-    std::fs::create_dir_all(&dir)?;
+/// Un lien : récupère ce qu'il a de nouveau. Retourne le nombre de fichiers ajoutés.
+fn fetch_link(app: &App, s: &Source, url: &str, dir: &Path, backup: bool) -> Result<usize> {
+    if is_direct_audio(url) {
+        let dest = dir.join(file_name_from_url(url));
+        return if dest.exists() { Ok(0) } else { download(url, &dest).map(|_| 1) };
+    }
+    // YouTube, Facebook, SoundCloud, Vimeo… via yt-dlp, avec les filtres de la source
+    crate::links::fetch(&app.data_dir, s, url, dir, backup)
+}
+
+/// Les liens dans l'ordre : on s'arrête au premier qui a quelque chose.
+/// Retourne (nouveaux fichiers, explication).
+fn fetch_in_order(s: &Source, dir: &Path, mut fetch: impl FnMut(&Source, &str, bool) -> Result<usize>) -> Result<(usize, String)> {
+    let mut origins = crate::rules::link_origins(dir);
+    let mut errors = vec![];
     let mut new = 0;
+    for (i, url) in s.urls.iter().map(|u| u.trim()).filter(|u| !u.is_empty()).enumerate() {
+        // Lien de secours : seulement ce qui est assez récent, pas ses vieilles
+        // publications (une playlist, elle, est là pour ça).
+        let backup = i > 0;
+        let mut filtered = s.clone();
+        if backup && crate::links::order_for(s, url) == "recent" {
+            filtered.link_max_age_days = backup_age(s);
+        }
+        let before = crate::rules::list_files(dir, false);
+        if !(backup && provided(dir, s, url)) {
+            match fetch(&filtered, url, backup) {
+                Ok(n) => new += n,
+                Err(e) => {
+                    tracing::warn!("source « {} » : lien {} : {e:#}", s.name, i + 1);
+                    errors.push(format!("{url} : {e:#}"));
+                }
+            }
+        }
+        let after = crate::rules::list_files(dir, false);
+        let names: Vec<String> = after.iter().map(|p| crate::rules::file_name(p)).collect();
+        for p in after.iter().filter(|p| !before.contains(p)) {
+            origins.insert(crate::rules::file_name(p), url.to_string());
+        }
+        if is_direct_audio(url) {
+            let n = file_name_from_url(url);
+            if names.contains(&n) {
+                origins.insert(n, url.to_string());
+            }
+        }
+        origins.retain(|n, _| names.contains(n));
+        std::fs::write(dir.join(".liens.json"), serde_json::to_string(&origins)?)?;
+        if provided(dir, s, url) {
+            let note = if backup { format!("pris dans le lien {} (rien dans les précédents)", i + 1) } else { "premier lien".into() };
+            return Ok((new, note));
+        }
+    }
+    if !errors.is_empty() {
+        anyhow::bail!("{}", errors.join(" ; "));
+    }
+    Ok((new, "rien de récent dans les liens".into()))
+}
+
+/// Retourne le nombre de nouveaux fichiers, et une explication s'il y a lieu.
+pub fn refresh(app: &App, s: &Source) -> Result<(usize, String)> {
+    let dir = cache_dir(&app.data_dir, s);
+    let mut new = 0;
+    let mut note = String::new();
+    if s.folder_backup() {
+        // Les liens ne servent que si le dossier n'a rien : aujourd'hui, ou
+        // demain quand l'émission passe un fichier de la veille.
+        let today = Local::now().date_naive();
+        let sim = crate::rules::Sim::new(&app.db);
+        let days = if s.date_offset < 0 { 2 } else { 1 };
+        if (0..days).all(|k| crate::rules::folder_has(&sim, s, today + chrono::Duration::days(k))) {
+            return Ok((0, "le dossier a ce qu'il faut, liens non utilisés".into()));
+        }
+    }
+    std::fs::create_dir_all(&dir)?;
     match s.origin {
-        SourceOrigin::Folder => {}
-        SourceOrigin::Urls => {
+        SourceOrigin::Folder if !s.folder_backup() => {}
+        SourceOrigin::Folder | SourceOrigin::Urls => {
             let mut errors = vec![];
-            for url in s.urls.iter().map(|u| u.trim()).filter(|u| !u.is_empty()) {
-                let r = if is_direct_audio(url) {
-                    let dest = dir.join(file_name_from_url(url));
-                    if dest.exists() {
-                        Ok(0)
-                    } else {
-                        download(url, &dest).map(|_| 1)
+            if s.ordered_links() {
+                match fetch_in_order(s, &dir, |s, url, backup| fetch_link(app, s, url, &dir, backup)) {
+                    Ok((n, why)) => (new, note) = (n, why),
+                    Err(e) => errors.push(format!("{e:#}")),
+                }
+            } else {
+                for url in s.urls.iter().map(|u| u.trim()).filter(|u| !u.is_empty()) {
+                    match fetch_link(app, s, url, &dir, false) {
+                        Ok(n) => new += n,
+                        Err(e) => errors.push(format!("{url} : {e:#}")),
                     }
-                } else {
-                    // YouTube, Facebook, SoundCloud, Vimeo… via yt-dlp, avec les filtres de la source
-                    crate::links::fetch(&app.data_dir, s, url, &dir)
-                };
-                match r {
-                    Ok(n) => new += n,
-                    Err(e) => errors.push(format!("{url} : {e:#}")),
                 }
             }
             // Ménage : on garde les N plus récents par lien (les plus anciens,
@@ -365,7 +477,7 @@ pub fn refresh(app: &App, s: &Source) -> Result<usize> {
     if new > 0 {
         app.wake_analyzer();
     }
-    Ok(new)
+    Ok((new, note))
 }
 
 /// Garde au plus `max` fichiers dans un dossier de cache : les plus anciens
@@ -429,7 +541,7 @@ pub fn is_direct_audio(url: &str) -> bool {
 /// Téléchargement sûr : fichier temporaire puis renommage (jamais de fichier à moitié écrit).
 pub fn download(url: &str, dest: &Path) -> Result<()> {
     tracing::info!("téléchargement {url}");
-    let resp = ureq::get(url).timeout(Duration::from_secs(600)).call().with_context(|| format!("téléchargement de {url}"))?;
+    let resp = crate::tools::long_get(url)?;
     let tmp = dest.with_extension("part");
     let mut f = std::fs::File::create(&tmp)?;
     let mut r = resp.into_reader().take(4 * 1024 * 1024 * 1024);
@@ -542,5 +654,61 @@ mod tests_every {
         assert_eq!(super::fmt_every(180), "3 h");
         assert_eq!(super::fmt_every(90), "1 h 30");
         assert_eq!(super::fmt_every(10080), "7 jours");
+    }
+}
+
+#[cfg(test)]
+mod tests_priorite {
+    use super::*;
+
+    #[test]
+    fn liens_par_priorite() {
+        let dir = std::env::temp_dir().join(format!("ondaria-prio-{}", crate::rules::rand_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let today = Local::now().date_naive();
+        let (a, b) = ("https://www.youtube.com/@Un", "https://www.youtube.com/@Deux");
+        let s = Source { origin: SourceOrigin::Urls, urls: vec![a.into(), b.into()], link_first: true, ..Default::default() };
+        let run = |first: bool| {
+            let mut asked = vec![];
+            let r = fetch_in_order(&s, &dir, |src, url, backup| {
+                asked.push(url.to_string());
+                assert_eq!(src.link_max_age_days, if backup { 1 } else { 0 }, "secours : du jour seulement");
+                let name = dir.join(format!("{today} - {}.mp3", if url == a { "un" } else { "deux" }));
+                if (url == a && !first) || name.exists() {
+                    return Ok(0);
+                }
+                std::fs::write(name, "x")?;
+                Ok(1)
+            })
+            .unwrap();
+            (r.0, asked)
+        };
+        let pick = || {
+            let sim = Mem::default();
+            crate::rules::resolve_in(&sim, &dir, &s, today).files.iter().map(|f| crate::rules::file_name(Path::new(f))).collect::<Vec<_>>()
+        };
+        // le premier n'a rien : on va au deuxième, une seule fois
+        assert_eq!(run(false), (1, vec![a.to_string(), b.to_string()]));
+        assert_eq!(pick(), [format!("{today} - deux.mp3")]);
+        assert_eq!(run(false), (0, vec![a.to_string()]), "le secours a déjà donné : pas redemandé");
+        // le premier publie enfin : c'est lui qui passe
+        assert_eq!(run(true), (1, vec![a.to_string()]));
+        assert_eq!(pick(), [format!("{today} - un.mp3")]);
+        assert!(provided(&dir, &s, a));
+        // premier lien en panne : le deuxième suffit, sans erreur
+        let _ = std::fs::remove_file(dir.join(format!("{today} - un.mp3")));
+        assert!(fetch_in_order(&s, &dir, |_, u, _| if u == a { anyhow::bail!("coupé") } else { Ok(0) }).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[derive(Default)]
+    struct Mem(std::cell::RefCell<std::collections::HashMap<String, String>>);
+    impl crate::rules::Store for Mem {
+        fn get(&self, k: &str) -> Option<String> {
+            self.0.borrow().get(k).cloned()
+        }
+        fn set(&self, k: &str, v: &str) {
+            self.0.borrow_mut().insert(k.into(), v.into());
+        }
     }
 }

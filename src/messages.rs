@@ -85,7 +85,7 @@ pub struct Message {
     pub note: String,
     /// Lu en direct par l'animateur (nombre de fois)
     pub read_count: u32,
-    /// « animateur » ou « voix »
+    /// « animateur », « voix » ou « journal » (lu dans le journal parlé)
     pub mode: String,
     pub creation_id: String,
     pub event_id: String,
@@ -152,19 +152,37 @@ pub fn save(app: &App, m: &Message) -> Result<i64> {
     })
 }
 
+/// Lu une fois de plus à l'antenne ; classé « diffuse » au dernier passage demandé.
+pub fn mark_read(app: &App, id: i64) -> Result<Message> {
+    let mut m = get(app, id).context("message introuvable")?;
+    m.read_count += 1;
+    if m.read_count >= m.passes.max(1) {
+        m.status = "diffuse".into();
+    }
+    save(app, &m)?;
+    Ok(m)
+}
+
 pub fn delete(app: &App, id: i64) -> Result<()> {
     ensure(app)?;
     app.db.with(|c| c.execute("DELETE FROM messages WHERE id=?1", [id]))?;
     Ok(())
 }
 
-/// Anti-abus du formulaire public : au plus 5 envois par heure et par adresse.
+/// Anti-abus du formulaire public : au plus 5 envois par heure et par adresse,
+/// et 200 en tout (l'adresse annoncée par un relais peut être inventée).
 fn rate_ok(ip: &str) -> bool {
     static SEEN: OnceLock<Mutex<HashMap<String, Vec<std::time::Instant>>>> = OnceLock::new();
     let mut m = SEEN.get_or_init(|| Mutex::new(HashMap::new())).lock();
     let now = std::time::Instant::now();
+    m.retain(|_, v| {
+        v.retain(|t| now.duration_since(*t).as_secs() < 3600);
+        !v.is_empty()
+    });
+    if m.values().map(|v| v.len()).sum::<usize>() >= 200 {
+        return false;
+    }
     let v = m.entry(ip.to_string()).or_default();
-    v.retain(|t| now.duration_since(*t).as_secs() < 3600);
     if v.len() >= 5 {
         return false;
     }

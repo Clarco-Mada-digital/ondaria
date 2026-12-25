@@ -105,7 +105,10 @@ fn local_names(h: &HeaderMap) -> bool {
     }
     let host_ok = h.get(header::HOST).and_then(|v| v.to_str().ok()).map(local_host).unwrap_or(true);
     let origin_ok = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(|o| o == "null" || local_host(o)).unwrap_or(true);
-    host_ok && origin_ok
+    // Une page d'un autre site (même dans un cadre isolé, dont l'origine est
+    // « null ») est signalée comme telle par le navigateur.
+    let other_site = h.get("sec-fetch-site").and_then(|v| v.to_str().ok()).is_some_and(|v| v == "cross-site");
+    host_ok && origin_ok && !other_site
 }
 
 pub fn local_identity() -> TokenInfo {
@@ -225,6 +228,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/communiques/{id}", put(messages_update).delete(messages_delete))
         .route("/communiques/{id}/voix", post(messages_voice))
         .route("/communiques/{id}/lu", post(messages_read))
+        .route("/journal-parle/generer", post(bulletin_generate))
+        .route("/rapport-annonceur", get(advertiser_report))
         .route("/meteo/villes", get(weather_cities))
         .route("/meteo/generer", post(weather_generate))
         .route("/enregistrements", get(recordings))
@@ -307,6 +312,9 @@ async fn static_file(uri: axum::http::Uri) -> Response {
     Response::builder()
         .header(header::CONTENT_TYPE, mime.as_ref())
         .header(header::CACHE_CONTROL, cache)
+        // l'interface ne s'affiche pas dans la page d'un autre site (clics piégés)
+        .header(header::X_FRAME_OPTIONS, "SAMEORIGIN")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(Body::from(file.data.into_owned()))
         .unwrap()
 }
@@ -984,7 +992,7 @@ async fn doc_list(State(app): S, me: Me, AxPath(kind): AxPath<String>) -> R {
     if kind == K_SOURCES {
         // état du cache pour les sources distantes
         for d in v.iter_mut() {
-            if d.get("origin").and_then(|x| x.as_str()) == Some("folder") {
+            if !serde_json::from_value::<Source>(d.clone()).is_ok_and(|s| s.is_remote()) {
                 continue;
             }
             if let Some(id) = d.get("id").and_then(|x| x.as_str()) {
@@ -1173,8 +1181,9 @@ async fn settings_put(State(app): S, me: Me, Json(v): Json<Value>) -> R {
     } else {
         return Err(ApiErr(StatusCode::FORBIDDEN, "droits insuffisants".into()));
     }
-    app.save_settings(s.clone(), &author(&me))?;
-    Ok(Json(json!(s)))
+    app.save_settings(s, &author(&me))?;
+    // (sans les secrets si ce n'est pas l'administrateur)
+    settings_get(State(app), me).await
 }
 
 fn merge(a: &mut Value, b: Value) {
@@ -1243,7 +1252,13 @@ async fn source_preview(State(app): S, AxPath(id): AxPath<String>, Query(q): Que
             })
             .collect();
         let r = week.first().cloned().unwrap_or(Value::Null);
-        json!({ "resolution": r, "dir": dir, "files": files, "dates": dates, "week": week })
+        // Fichiers venus des liens de secours d'un dossier
+        let backup: Vec<String> = if src.folder_backup() {
+            crate::rules::list_files(&crate::rules::cache_dir(&a.data_dir, &src), false).iter().map(|p| crate::rules::file_name(p)).collect()
+        } else {
+            vec![]
+        };
+        json!({ "resolution": r, "dir": dir, "files": files, "dates": dates, "week": week, "backup": backup })
     })
     .await;
     Ok(Json(v))
@@ -1268,12 +1283,12 @@ async fn test_links(State(app): S, me: Me, Json(src): Json<Source>) -> R {
     need(&me, Role::Programmer)?;
     let a = app.clone();
     let v = blocking(move || {
-        let dir = crate::rules::source_dir(&a.data_dir, &src);
+        let dir = crate::rules::cache_dir(&a.data_dir, &src);
         let _ = std::fs::create_dir_all(&dir);
         src.urls
             .iter()
             .filter(|u| !u.trim().is_empty() && !crate::remote::is_direct_audio(u))
-            .map(|u| match crate::links::scan(&a.data_dir, &src, u, &dir, true) {
+            .map(|u| match crate::links::scan(&a.data_dir, &src, u, &dir, true, false) {
                 Ok(list) => json!({ "url": u, "items": list }),
                 Err(e) => json!({ "url": u, "error": format!("{e:#}") }),
             })
@@ -2127,16 +2142,7 @@ async fn messages_voice(State(app): S, me: Me, AxPath(id): AxPath<i64>, Json(r):
 async fn messages_read(State(app): S, me: Me, AxPath(id): AxPath<i64>) -> R {
     need(&me, Role::Host)?;
     let a = app.clone();
-    let m = blocking(move || -> anyhow::Result<crate::messages::Message> {
-        let mut m = crate::messages::get(&a, id).ok_or_else(|| anyhow::anyhow!("message introuvable"))?;
-        m.read_count += 1;
-        if m.read_count >= m.passes.max(1) {
-            m.status = "diffuse".into();
-        }
-        crate::messages::save(&a, &m)?;
-        Ok(m)
-    })
-    .await?;
+    let m = blocking(move || crate::messages::mark_read(&a, id)).await?;
     Ok(Json(json!(m)))
 }
 
@@ -2156,6 +2162,33 @@ async fn weather_generate(State(app): S, me: Me) -> R {
     let a = app.clone();
     let c = blocking(move || crate::weather::generate(&a)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
     Ok(Json(json!(c)))
+}
+
+/// Fabrique le prochain journal parlé tout de suite (pour l'écouter avant l'heure).
+async fn bulletin_generate(State(app): S, me: Me) -> R {
+    need(&me, Role::Programmer)?;
+    let a = app.clone();
+    let c = blocking(move || crate::bulletin::generate_next(&a)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!(c)))
+}
+
+#[derive(Deserialize)]
+struct ReportQuery {
+    annonceur: String,
+    /// « AAAA-MM »
+    mois: String,
+}
+
+/// Rapport mensuel d'un annonceur (PDF).
+async fn advertiser_report(State(app): S, me: Me, Query(q): Query<ReportQuery>) -> Result<Response, ApiErr> {
+    need(&me, Role::Programmer)?;
+    let a = app.clone();
+    let (name, pdf) = blocking(move || crate::reports::advertiser(&a, &q.annonceur, &q.mois)).await.map_err(|e| ApiErr(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, "application/pdf")
+        .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\""))
+        .body(Body::from(pdf))
+        .unwrap())
 }
 
 #[derive(Deserialize)]
@@ -2493,7 +2526,7 @@ fn attention_compute(a: &App) -> Vec<Value> {
     }
     // Sources distantes en erreur
     for d in a.db.doc_list(K_SOURCES).unwrap_or_default() {
-        if d["origin"].as_str() == Some("folder") {
+        if !serde_json::from_value::<Source>(d.clone()).is_ok_and(|s| s.is_remote()) {
             continue;
         }
         let id = d["id"].as_str().unwrap_or("");
@@ -2502,6 +2535,9 @@ fn attention_compute(a: &App) -> Vec<Value> {
                 out.push(json!({ "level": "warn", "text": format!("Source « {} » : {}", d["name"].as_str().unwrap_or(""), st["message"].as_str().unwrap_or("")), "link": "programmation?t=sources" }));
             }
         }
+    }
+    for d in crate::safety::low_disks(a) {
+        out.push(json!({ "level": if d.critical { "critical" } else { "warn" }, "text": d.text(), "link": "journal" }));
     }
     if s.features.battery.enabled {
         let p = crate::safety::power_now();
@@ -2862,16 +2898,31 @@ async fn voices_dir_open(State(app): S, me: Me, ConnectInfo(addr): ConnectInfo<S
     ok()
 }
 
-async fn voices_list(State(app): S) -> R {
+#[derive(Deserialize)]
+struct VoicesQuery {
+    /// Relire les listes en ligne tout de suite
+    #[serde(default)]
+    maj: bool,
+}
+
+async fn voices_list(State(app): S, me: Me, Query(q): Query<VoicesQuery>) -> R {
+    if q.maj {
+        need(&me, Role::Programmer)?;
+    }
     let d = app.data_dir.clone();
-    let v = blocking(move || crate::tools::catalogue(&d)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    let v = blocking(move || crate::tools::catalogue(&d, q.maj)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
     Ok(Json(json!(v)))
 }
 
 async fn voice_install(State(app): S, me: Me, AxPath(key): AxPath<String>) -> R {
     need(&me, Role::Programmer)?;
     let d = app.data_dir.clone();
-    let sp = blocking(move || crate::tools::voice_model(&d, &key).map(|_| crate::tools::voice_speakers(&d, &key)))
+    let sp = blocking(move || {
+        if crate::voices::handles(&key) {
+            return crate::voices::install(&d, &key).map(|_| crate::voices::speakers(&d, &key));
+        }
+        crate::tools::voice_model(&d, &key).map(|_| crate::tools::voice_speakers(&d, &key))
+    })
         .await
         .map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
     Ok(Json(json!({ "speakers": sp })))
@@ -2882,7 +2933,11 @@ async fn voice_remove(State(app): S, me: Me, AxPath(key): AxPath<String>) -> R {
     if key == crate::tools::DEFAULT_VOICE {
         return Err(ApiErr(StatusCode::BAD_REQUEST, "la voix par défaut est gardée".into()));
     }
-    crate::tools::voice_remove(&app.data_dir, &key)?;
+    if crate::voices::handles(&key) {
+        crate::voices::remove(&app.data_dir, &key)?;
+    } else {
+        crate::tools::voice_remove(&app.data_dir, &key)?;
+    }
     ok()
 }
 
@@ -2897,6 +2952,9 @@ async fn studio_meta(State(app): S) -> R {
                     .collect()
             })
             .unwrap_or_default();
+        for (k, label) in crate::voices::list_installed(&d) {
+            v.push(json!({ "key": k, "label": label, "speakers": crate::voices::speakers(&d, &k) }));
+        }
         v.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
         v
     })

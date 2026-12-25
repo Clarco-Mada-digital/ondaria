@@ -2,7 +2,9 @@
 //! - surveillance de la batterie (portable ou onduleur que le système voit) :
 //!   alerte à la coupure de courant, au niveau bas, puis arrêt propre si demandé ;
 //! - sauvegarde automatique vers un dossier externe (clé USB, disque, dossier
-//!   synchronisé Google Drive / Nextcloud…), en plus de la sauvegarde locale.
+//!   synchronisé Google Drive / Nextcloud…), en plus de la sauvegarde locale ;
+//! - place libre sur les disques où Ondaria écrit (toujours surveillée : un
+//!   disque plein arrête les enregistrements, les téléchargements et la base).
 
 use crate::app::App;
 use serde::{Deserialize, Serialize};
@@ -136,6 +138,81 @@ pub fn read_power() -> Power {
     Power { on_ac: true, ..Default::default() }
 }
 
+// ------------------------------------------------------------------ Place libre
+
+/// Sous ces seuils (octets) : prévenir, puis urgence.
+const DISK_WARN: u64 = 2_000_000_000;
+const DISK_CRITICAL: u64 = 500_000_000;
+
+/// Octets encore libres sur le disque qui contient `p` (`None` : dossier absent).
+#[cfg(unix)]
+pub fn free_bytes(p: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+    let mut st = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY : chemin terminé par un zéro, et structure remplie par l'appel s'il réussit
+    let st = unsafe {
+        if libc::statvfs(c.as_ptr(), st.as_mut_ptr()) != 0 {
+            return None;
+        }
+        st.assume_init()
+    };
+    #[allow(clippy::unnecessary_cast)] // la taille de ces nombres change selon le système
+    Some(st.f_bavail as u64 * st.f_frsize as u64)
+}
+
+#[cfg(windows)]
+pub fn free_bytes(p: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+    let w: Vec<u16> = p.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut n = 0u64;
+    // SAFETY : chemin terminé par un zéro ; les deux derniers résultats sont facultatifs
+    let ok = unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut n, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(n)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LowDisk {
+    pub what: &'static str,
+    pub free: u64,
+    pub critical: bool,
+}
+
+impl LowDisk {
+    pub fn text(&self) -> String {
+        let size = if self.free >= 1_000_000_000 { format!("{:.1} Go", self.free as f64 / 1e9).replace('.', ",") } else { format!("{} Mo", self.free / 1_000_000) };
+        format!("Disque {} plein ({}) : il reste {size}", if self.critical { "presque" } else { "bientôt" }, self.what)
+    }
+}
+
+fn low_disk(what: &'static str, free: u64) -> Option<LowDisk> {
+    (free < DISK_WARN).then_some(LowDisk { what, free, critical: free < DISK_CRITICAL })
+}
+
+/// Les disques presque pleins parmi ceux où Ondaria écrit.
+pub fn low_disks(app: &App) -> Vec<LowDisk> {
+    let f = app.settings().features;
+    let mut places = vec![("données d'Ondaria", app.data_dir.clone())];
+    if f.logger.enabled && !f.logger.folder.trim().is_empty() {
+        places.push(("enregistrements", f.logger.folder.trim().into()));
+    }
+    if f.backup.enabled && !f.backup.folder.trim().is_empty() {
+        places.push(("sauvegarde externe", f.backup.folder.trim().into()));
+    }
+    let mut out: Vec<LowDisk> = vec![];
+    for (what, p) in places {
+        // même place libre : c'est le même disque, une seule alerte
+        if let Some(d) = free_bytes(&p).and_then(|n| low_disk(what, n)).filter(|d| !out.iter().any(|o| o.free.abs_diff(d.free) < 10_000_000)) {
+            out.push(d);
+        }
+    }
+    out
+}
+
 fn left_text(p: &Power) -> String {
     match p.minutes_left {
         Some(m) if m >= 60 => format!(", environ {} h {:02} restantes", m / 60, m % 60),
@@ -157,9 +234,20 @@ pub fn spawn(app: Arc<App>) {
             let mut warned = false;
             let mut shut = false;
             let mut last_backup = String::new();
+            // disques déjà signalés, et s'ils l'étaient comme urgents
+            let mut told: std::collections::HashMap<&'static str, bool> = Default::default();
             loop {
                 std::thread::sleep(Duration::from_secs(30));
                 let f = app.settings().features;
+                // --- place libre : une alerte par palier, pas une toutes les 30 s
+                let low = low_disks(&app);
+                for d in &low {
+                    if told.get(d.what).is_none_or(|was| d.critical && !was) {
+                        told.insert(d.what, d.critical);
+                        app.alert(format!("💾 {} — supprimez des fichiers inutiles ou choisissez un autre disque", d.text()), true);
+                    }
+                }
+                told.retain(|w, _| low.iter().any(|d| d.what == *w));
                 // --- batterie
                 if f.battery.enabled {
                     let p = read_power();
@@ -237,6 +325,15 @@ mod tests {
         for (f, v) in files {
             std::fs::write(d.join(f), v).unwrap();
         }
+    }
+    #[test]
+    fn place_libre() {
+        assert!(free_bytes(&std::env::temp_dir()).is_some_and(|n| n > 0));
+        assert_eq!(free_bytes(Path::new("/dossier/qui/n'existe/pas")), None);
+        assert_eq!(low_disk("x", 5_000_000_000), None);
+        let d = low_disk("données", 1_340_000_000).unwrap();
+        assert!(!d.critical && d.text().ends_with("il reste 1,3 Go"), "{}", d.text());
+        assert!(low_disk("x", 120_000_000).unwrap().critical);
     }
     #[test]
     fn batterie() {

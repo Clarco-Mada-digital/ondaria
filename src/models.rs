@@ -249,6 +249,8 @@ pub struct Features {
     pub replay: bool,
     pub telegram: TelegramFeature,
     pub weather: crate::weather::WeatherFeature,
+    /// Journal parlé : heure, météo et messages lus à heures fixes.
+    pub bulletin: crate::bulletin::BulletinFeature,
     pub messages: crate::messages::MessagesFeature,
     /// Action d'automatisation « Relayer un direct extérieur ».
     pub relay: bool,
@@ -257,6 +259,8 @@ pub struct Features {
     /// Tableau de bord (statistiques d'écoute et de diffusion).
     pub dashboard: bool,
     pub invoicing: crate::dashboard::InvoicingFeature,
+    /// Rapports PDF des annonceurs, chaque début de mois.
+    pub reports: crate::reports::ReportsFeature,
     /// Interventions préparées à l'avance (voice tracking).
     pub voice_tracking: bool,
     /// Conducteur d'émission (déroulé guidé pendant le direct).
@@ -506,8 +510,31 @@ pub struct Source {
     pub link_order: String,
     /// Toute la liste a été prise : on recommence (sinon, plus rien de neuf).
     pub link_loop: bool,
+    /// Plusieurs liens : dans l'ordre (le deuxième seulement si le premier n'a
+    /// rien) au lieu de prendre dans tous.
+    pub link_first: bool,
+    /// Dossier local : s'il n'a rien à diffuser, chercher dans les liens.
+    pub folder_links: bool,
     /// Catégorie des fichiers de la source dans la bibliothèque (vide = selon le type).
     pub category: String,
+}
+
+impl Source {
+    fn has_urls(&self) -> bool {
+        self.urls.iter().any(|u| !u.trim().is_empty())
+    }
+    /// Dossier local avec des liens de secours.
+    pub fn folder_backup(&self) -> bool {
+        self.origin == SourceOrigin::Folder && self.folder_links && self.has_urls()
+    }
+    /// Cette source télécharge-t-elle quelque chose ?
+    pub fn is_remote(&self) -> bool {
+        self.origin != SourceOrigin::Folder || self.folder_backup()
+    }
+    /// Liens essayés dans l'ordre ?
+    pub fn ordered_links(&self) -> bool {
+        self.link_first && self.origin != SourceOrigin::Rss
+    }
 }
 
 impl Default for Source {
@@ -548,6 +575,8 @@ impl Default for Source {
             one_per_day: false,
             link_order: String::new(),
             link_loop: true,
+            link_first: false,
+            folder_links: false,
             category: String::new(),
         }
     }

@@ -32,7 +32,8 @@ Ondaria fait tourner votre radio toute seule, jour et nuit : grille hebdomadaire
 - **Vérification des 7 prochains jours** : ce qui va passer, et ce qui manque. Une alerte est envoyée chaque soir pour le lendemain.
 - **Pub** : campagnes avec période, quota par jour, heures et jours autorisés, priorité et rotation des spots. **Rapport de diffusion** en CSV pour l'annonceur.
 - **Cartwall** : jingles instantanés au clic ou au clavier (F1–F12 ou n'importe quelle touche), avec baisse automatique de la musique. Mode **fond d'antenne** : le programme se met en pause en fondu, un son tourne en boucle pendant que l'animateur parle, et le programme reprend là où il était (réappui ou Échap). Aussi « lancer maintenant » et « juste après ».
-- **Studio voix** : jingles, promos, messages, dédicaces fabriqués à partir d'un texte. Voix de synthèse hors ligne (Piper, des dizaines de voix dans plus de 30 langues), fond musical **composé par Ondaria** (8 styles, variantes infinies, libre de droits), effets (whoosh, carillon, signature…), musique qui baisse sous la voix. Textes avec la date refaits chaque jour. **Annonce express** : on tape, la voix le dit à l'antenne.
+- **Studio voix** : jingles, promos, messages, dédicaces fabriqués à partir d'un texte. Voix de synthèse hors ligne (Piper, voix **malgache** homme et femme, Kokoro, Supertonic, et MMS pour plus de 1000 langues ; les listes sont relues chaque jour), fond musical **composé par Ondaria** (8 styles, variantes infinies, libre de droits), effets (whoosh, carillon, signature…), musique qui baisse sous la voix. Textes avec la date refaits chaque jour. **Annonce express** : on tape, la voix le dit à l'antenne.
+- **Crédits des voix** : voix malgache [mg-voca](https://huggingface.co/darioooooo0o/malagasy-tts-mgvoca) (Apache 2.0), apprise sur Afrivoice Malagasy de Digital Umuganda (CC BY 4.0). Les voix MMS de Meta sont en CC BY-NC 4.0 : **pas d'usage commercial**.
 - **Outils embarqués** : yt-dlp, Deno et Piper sont des copies portables rangées dans le dossier des données (« outils »), tenues à jour. Rien à installer dans le système, ni Python ni pip.
 - **Micro de l'animateur** : bouton Micro, ou touche M maintenue comme un talkie-walkie. La musique baisse toute seule pendant qu'il parle (dosage réglable), et le micro s'ouvre et se ferme en fondu. Il n'est **jamais** ouvert sans action de l'animateur.
 - **Annonce de l'heure** : par défaut, une voix de synthèse française, libre et hors ligne, dit « Ma Radio, il est 14 heures » à l'heure pile, aux demies ou aux quarts, selon les heures et les jours choisis. L'annonce se glisse entre deux titres ou passe par-dessus la musique, avec un jingle avant si on le souhaite. On peut aussi utiliser **ses propres enregistrements** : un dossier (14h.mp3, 14h30.mp3…) ou un fichier par horaire.
@@ -58,10 +59,11 @@ Rien de ce qui suit n'est actif d'office : chaque fonction s'active et se règle
 - **Relais d'un direct extérieur** : journal national, messe, match… depuis l'adresse d'un flux ; reprise de la programmation si le flux tombe.
 - **Messages des auditeurs** : formulaire public (lien + QR code) pour communiqués, annonces, dédicaces, avis de décès ; validation, lecture par l'animateur ou voix de synthèse programmée ; tarif par passage.
 - **Bulletin météo automatique** : prévisions Open-Meteo lues par la voix de synthèse chaque matin.
+- **Journal parlé automatique** : à heures fixes, l'heure, la météo et les messages acceptés des auditeurs, lus en malgache ou en français.
 - **Pilotage par Telegram** : /etat, /verifier, /suivant, /pause, /annonce…
 - **Interventions préparées (voice tracking)** et **conducteur d'émission** guidé pendant le direct.
 - **Horloge de studio** plein écran avec voyant « À L'ANTENNE ».
-- **Tableau de bord** (écoute, titres, pubs, recettes, incidents) et **facturation** des annonceurs avec attestation de diffusion.
+- **Tableau de bord** (écoute, titres, pubs, recettes, incidents) et **facturation** des annonceurs avec attestation de diffusion, **rapport mensuel PDF** par annonceur, auditeurs par émission et par heure.
 - **Surveillance de la batterie** (coupure de courant) et **sauvegarde** vers une clé USB ou un dossier synchronisé.
 - **Podcasts automatiques** (flux RSS) et **page publique** de la radio.
 - **RDS** : titre en cours sur les autoradios (TCP, UDP, HTTP ou fichier).

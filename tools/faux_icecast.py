@@ -12,6 +12,9 @@ def handle(c):
         l = f.readline().decode(errors='replace').strip()
         if not l: break
         hdrs.append(l)
+    if line.startswith('GET /status-json.xsl'):
+        b = b'{"icestats":{"source":{"listenurl":"http://127.0.0.1:%d/live","listeners":7}}}' % int(sys.argv[2])
+        c.sendall(b'HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n' % len(b) + b); c.close(); return
     if line.startswith('GET /admin/metadata'):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(line.split()[1]).query)
         log.write(f"META {q.get('song')} auth={'Authorization: Basic c291cmNlOmhhY2ttZQ==' in hdrs}\n")

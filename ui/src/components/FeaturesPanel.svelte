@@ -4,7 +4,9 @@
   // défaut. Chacun active ce qui lui sert, et règle chaque fonction ici.
   import { onMount } from 'svelte';
   import { features, loadFeatures, saveFeature } from '../lib/features.svelte.js';
-  import { session, get, post, act, toast } from '../lib/api.svelte.js';
+  import { session, get, post, act, toast, getToken } from '../lib/api.svelte.js';
+  import { preview } from '../lib/cue.svelte.js';
+  import { DAYS } from '../lib/util.js';
   import Icon from './Icon.svelte';
   import FilePicker from './FilePicker.svelte';
 
@@ -26,7 +28,8 @@
     {
       title: 'Contenus automatiques',
       items: [
-        { key: 'weather', icon: 'sparkle', title: 'Bulletin météo automatique', desc: 'Chaque jour à l’heure choisie : les prévisions de vos villes (service gratuit Open-Meteo), un texte en français lu par la voix de synthèse sur un fond musical. Toujours le même fichier : programmez-le une fois.', where: 'Studio voix → Créations (« Météo du jour »)' },
+        { key: 'weather', icon: 'sparkle', title: 'Bulletin météo automatique', desc: 'Chaque jour à l’heure choisie : les prévisions de vos villes (service gratuit Open-Meteo), un texte en français (ou en malgache avec une voix malgache) lu par la voix de synthèse sur un fond musical. Toujours le même fichier : programmez-le une fois.', where: 'Studio voix → Créations (« Météo du jour »)' },
+        { key: 'bulletin', icon: 'clock', title: 'Journal parlé automatique', desc: 'Aux heures choisies, la voix de synthèse dit l’heure et la date, la météo de vos villes, puis les dédicaces et annonces des auditeurs que vous avez acceptées. En malgache ou en français, selon la voix. Fabriqué 10 minutes avant et diffusé tout seul après le titre en cours.', where: 'Programmation → Automatisations (« Journal parlé »)' },
       ],
     },
     {
@@ -50,6 +53,7 @@
       items: [
         { key: 'dashboard', icon: 'chart', title: 'Tableau de bord', desc: 'Auditeurs Internet heure par heure, titres et artistes les plus diffusés, spots publicitaires et recettes, incidents (blancs, coupures de flux). Les relevés d’écoute commencent à l’activation.', where: 'menu → Tableau de bord' },
         { key: 'invoicing', icon: 'file', title: 'Facturation des annonceurs', desc: 'Prix par passage ou forfait sur chaque campagne, puis facture numérotée et attestation de diffusion (date et heure de chaque passage, d’après le journal), à imprimer ou enregistrer en PDF.', where: 'Pub & spots → une campagne' },
+        { key: 'reports', icon: 'file', title: 'Rapports mensuels des annonceurs', desc: 'Au début de chaque mois, un PDF par annonceur avec le jour et l’heure de chaque passage de ses spots le mois précédent, prêt à envoyer. Le même rapport se télécharge à tout moment depuis « Pub & spots ».', where: 'dans le dossier choisi' },
       ],
     },
     {
@@ -100,6 +104,31 @@
   async function meteoNow() {
     meteo = await act(() => post('/meteo/generer'), 'Bulletin météo prêt');
   }
+  // Journal parlé
+  let jpTime = $state('');
+  let jp = $state(null);
+  let jpAudio = $state('');
+  let jpBusy = $state(false);
+  function jpAdd() {
+    if (!jpTime || draft.bulletin.times.includes(jpTime)) return;
+    draft.bulletin.times = [...draft.bulletin.times, jpTime].sort();
+    jpTime = '';
+    saveSub('bulletin');
+  }
+  function jpDay(i) {
+    const d = draft.bulletin.days;
+    draft.bulletin.days = d.includes(i) ? d.filter((x) => x !== i) : [...d, i].sort();
+    saveSub('bulletin');
+  }
+  async function jpNow() {
+    jpBusy = true;
+    jpAudio = '';
+    try {
+      jp = await act(() => post('/journal-parle/generer'), 'Journal parlé prêt');
+      // carte de pré-écoute si possible, jamais à l'antenne sans prévenir
+      if ((await preview(jp.file)) === 'browser') jpAudio = `/api/studio/fichier?path=${encodeURIComponent(jp.file)}&token=${encodeURIComponent(getToken())}&t=${Date.now()}`;
+    } catch {} finally { jpBusy = false; }
+  }
   async function meteoSchedule() {
     const c = meteo || (await get('/c/creations').then((l) => l.find((x) => x.id === 'meteo-du-jour')).catch(() => null));
     if (!c?.file) return toast('Faites d’abord le bulletin une fois', 'warn');
@@ -122,6 +151,20 @@
   onMount(() => get('/settings').then((s) => (botOk = !!(s.alerts?.telegram_bot_token && s.alerts?.telegram_chat_id))).catch(() => {}));
   const mb = (kbps) => Math.round((kbps * 1000 / 8) * 3600 / 1e6);
 </script>
+
+{#snippet citiesForm()}
+  <div class="field"><span>Villes <small>(renommez-les comme elles doivent être dites)</small></span>
+    {#each draft.weather.cities || [] as c, i}
+      <div class="row">
+        <input class="grow" bind:value={c.name} onchange={() => saveSub('weather')} />
+        <span class="tiny muted mono">{c.lat.toFixed(2)}, {c.lon.toFixed(2)}</span>
+        <button class="ghost icon" title="Retirer" onclick={() => { draft.weather.cities = draft.weather.cities.filter((_, k) => k !== i); saveSub('weather'); }}><Icon name="x" size={13} /></button>
+      </div>
+    {/each}
+    <div class="row"><input class="grow" bind:value={cityQ} placeholder="Ajouter une ville (ex. Fianarantsoa)" onkeydown={(e) => e.key === 'Enter' && searchCity()} /><button class="small" onclick={searchCity}><Icon name="search" size={13} /> Chercher</button></div>
+    {#each cityRes as c}<button class="small cityres" onclick={() => addCity(c)}>+ {c.name} <span class="muted tiny">{c.region || ''} · {c.country || ''}</span></button>{/each}
+  </div>
+{/snippet}
 
 <div class="col">
   <div class="panel small muted intro">
@@ -285,17 +328,7 @@
         {/if}
         {#if isOn(f.key) && f.key === 'weather' && draft.weather}
           <div class="sub col">
-            <div class="field"><span>Villes <small>(renommez-les comme elles doivent être dites)</small></span>
-              {#each draft.weather.cities || [] as c, i}
-                <div class="row">
-                  <input class="grow" bind:value={c.name} onchange={() => saveSub('weather')} />
-                  <span class="tiny muted mono">{c.lat.toFixed(2)}, {c.lon.toFixed(2)}</span>
-                  <button class="ghost icon" title="Retirer" onclick={() => { draft.weather.cities = draft.weather.cities.filter((_, k) => k !== i); saveSub('weather'); }}><Icon name="x" size={13} /></button>
-                </div>
-              {/each}
-              <div class="row"><input class="grow" bind:value={cityQ} placeholder="Ajouter une ville (ex. Fianarantsoa)" onkeydown={(e) => e.key === 'Enter' && searchCity()} /><button class="small" onclick={searchCity}><Icon name="search" size={13} /> Chercher</button></div>
-              {#each cityRes as c}<button class="small cityres" onclick={() => addCity(c)}>+ {c.name} <span class="muted tiny">{c.region || ''} · {c.country || ''}</span></button>{/each}
-            </div>
+            {@render citiesForm()}
             <div class="grid2">
               <label class="field"><span>Bulletin fabriqué chaque jour à</span><input type="time" bind:value={draft.weather.at} onchange={() => saveSub('weather')} /></label>
               <label class="field"><span>Prévisions de</span>
@@ -314,6 +347,50 @@
             </div>
             {#if meteo}<div class="reply">{meteo.spoken} ({meteo.duration.toFixed(0)} s)</div>{/if}
             <small class="muted">Sans Internet à l’heure du bulletin, l’ancien reste en place et vous êtes prévenu.</small>
+          </div>
+        {/if}
+        {#if isOn(f.key) && f.key === 'bulletin' && draft.bulletin}
+          <div class="sub col">
+            <div class="field"><span>Heures de diffusion</span>
+              <div class="row wrap" style="gap:6px">
+                {#each draft.bulletin.times as t, i}<span class="chip accent mono">{t}<button class="ghost icon" style="padding:0 2px" title="Retirer" onclick={() => { draft.bulletin.times = draft.bulletin.times.filter((_, k) => k !== i); saveSub('bulletin'); }}>✕</button></span>
+                {:else}<span class="chip warn">Aucune heure : rien n’est diffusé</span>{/each}
+                <input type="time" bind:value={jpTime} style="width:110px" />
+                <button class="small" disabled={!jpTime} onclick={jpAdd}><Icon name="plus" size={13} /> Ajouter</button>
+              </div></div>
+            <div class="field"><span>Jours <small>(aucun = tous)</small></span>
+              <div class="row wrap" style="gap:6px">{#each DAYS as d, i}<button class="chip" class:on={draft.bulletin.days.includes(i)} onclick={() => jpDay(i)}>{d}</button>{/each}</div></div>
+            <div class="grid2">
+              <VoicePicker bind:v={draft.bulletin.voice} voices={studioMeta?.voices || []} defaultVoice={studioMeta?.default_voice} onchange={() => saveSub('bulletin')} />
+              <label class="field"><span>Fond musical</span>
+                <select bind:value={draft.bulletin.bed} onchange={() => saveSub('bulletin')}><option value="">Aucun</option>{#each studioMeta?.styles || [] as st}<option value={'synth:' + st.id}>{st.label}</option>{/each}</select></label>
+            </div>
+            <label class="check"><input type="checkbox" bind:checked={draft.bulletin.weather} onchange={() => saveSub('bulletin')} /> Dire la météo</label>
+            {#if draft.bulletin.weather}{@render citiesForm()}<small class="muted">Le soir (à partir de 17 h), c’est la météo du lendemain. Sans Internet, le journal passe sans la météo.</small>{/if}
+            <label class="check"><input type="checkbox" bind:checked={draft.bulletin.messages} onchange={() => saveSub('bulletin')} /> Lire les messages des auditeurs</label>
+            {#if draft.bulletin.messages}
+              {#if isOn('messages')}<label class="field"><span>Messages par journal : {draft.bulletin.max_messages}</span><input type="range" min="1" max="20" bind:value={draft.bulletin.max_messages} onchange={() => saveSub('bulletin')} />
+                <small>Dans la page Messages, choisissez « Lire dans le journal parlé » pour ceux que vous acceptez.</small></label>
+              {:else}<small class="muted">Activez aussi « Messages des auditeurs » (plus bas) pour en recevoir.</small>{/if}
+            {/if}
+            <div class="grid2">
+              <label class="field"><span>Phrase d’ouverture</span><input bind:value={draft.bulletin.intro} onchange={() => saveSub('bulletin')} placeholder="(phrase automatique)" /><small>{'{station}'}, {'{heure}'} et {'{date}'} sont remplacés.</small></label>
+              <label class="field"><span>Phrase de fin</span><input bind:value={draft.bulletin.outro} onchange={() => saveSub('bulletin')} placeholder="(phrase automatique)" /></label>
+            </div>
+            <label class="field"><span>Texte à ajouter</span><textarea rows="2" bind:value={draft.bulletin.extra} onchange={() => saveSub('bulletin')} placeholder="Une annonce de la radio, un rappel…"></textarea></label>
+            <div class="row wrap"><button disabled={jpBusy} onclick={jpNow}><Icon name="refresh" size={14} /> {jpBusy ? 'Fabrication…' : 'Fabriquer et écouter maintenant'}</button>
+              <small class="muted">Écoute ici seulement, rien ne passe à l’antenne.</small></div>
+            {#if jp}<div class="reply">{jp.spoken}</div>
+              {#if jpAudio}<audio controls autoplay src={jpAudio}></audio>{/if}{/if}
+          </div>
+        {/if}
+        {#if isOn(f.key) && f.key === 'reports' && draft.reports}
+          <div class="sub col">
+            <div class="field"><span>Dossier</span>
+              <div class="row"><input class="grow mono small" value={draft.reports.folder} readonly placeholder="dans les données d’Ondaria (rapports)" />
+                <button class="small" onclick={() => (picking = 'reports')}>Choisir</button>
+                {#if draft.reports.folder}<button class="small ghost" onclick={() => { draft.reports.folder = ''; saveSub('reports'); }}>✕</button>{/if}</div>
+              <small>Le nom, l’adresse et le téléphone viennent de « Facturation des annonceurs ».</small></div>
           </div>
         {/if}
         {#if isOn(f.key) && f.key === 'telegram' && draft.telegram}
@@ -356,6 +433,7 @@
 </div>
 
 {#if picking === 'podcast'}<FilePicker mode="dir" onclose={() => (picking = null)} onpick={(p) => { draft.podcast.folders = [...(draft.podcast.folders || []), p]; picking = null; saveSub('podcast'); }} />{/if}
+{#if picking === 'reports'}<FilePicker mode="dir" onclose={() => (picking = null)} onpick={(p) => { draft.reports.folder = p; picking = null; saveSub('reports'); }} />{/if}
 {#if picking === 'backup'}<FilePicker mode="dir" onclose={() => (picking = null)} onpick={(p) => { draft.backup.folder = p; picking = null; saveSub('backup'); }} />{/if}
 {#if picking === 'logger'}<FilePicker mode="dir" onclose={() => (picking = null)} onpick={(p) => { draft.logger.folder = p; picking = null; saveSub('logger'); }} />{/if}
 

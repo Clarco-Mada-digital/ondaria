@@ -117,6 +117,22 @@ impl StreamManager {
         }
     }
 
+    /// Demande à chaque serveur en ligne combien d'auditeurs il a.
+    pub fn poll_listeners(&self) {
+        // (jamais les deux verrous à la fois : `apply` les prend dans l'autre ordre)
+        let up: Vec<String> = self.statuses().into_iter().filter(|s| s.state == "connecté").map(|s| s.id).collect();
+        let online: Vec<StreamOutput> = self.workers.lock().iter().filter(|(id, _)| up.contains(id)).map(|(_, w)| w.cfg.clone()).collect();
+        for cfg in online {
+            let n = protocol::listeners(&cfg).unwrap_or_else(|e| {
+                tracing::debug!("auditeurs « {} » : {e:#}", cfg.name);
+                None
+            });
+            if let Some(s) = self.status.write().get_mut(&cfg.id).filter(|s| s.state == "connecté") {
+                s.listeners = n;
+            }
+        }
+    }
+
     pub fn statuses(&self) -> Vec<StreamStatus> {
         let mut v: Vec<_> = self.status.read().values().cloned().collect();
         v.sort_by(|a, b| a.name.cmp(&b.name));
@@ -152,6 +168,9 @@ impl WorkerCtx {
         });
         if e.state != state {
             e.since = now_ms();
+        }
+        if state != "connecté" {
+            e.listeners = None;
         }
         e.state = state.into();
         e.message = message.into();

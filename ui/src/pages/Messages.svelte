@@ -3,7 +3,7 @@
   // Messages des auditeurs : à valider, puis lus par l'animateur ou par la voix de synthèse.
   import { onMount } from 'svelte';
   import { get, put, del, post, act, toast } from '../lib/api.svelte.js';
-  import { features, saveFeature } from '../lib/features.svelte.js';
+  import { features, saveFeature, on } from '../lib/features.svelte.js';
   import Icon from '../components/Icon.svelte';
   import Modal from '../components/Modal.svelte';
 
@@ -17,6 +17,7 @@
   const TABS = [
     { id: 'nouveau', label: 'À valider', test: (m) => m.status === 'nouveau' },
     { id: 'lire', label: 'À lire', test: (m) => m.status === 'accepte' && m.mode === 'animateur' },
+    { id: 'journal', label: 'Au journal', test: (m) => m.status === 'accepte' && m.mode === 'journal' },
     { id: 'voix', label: 'Programmés', test: (m) => m.status === 'accepte' && m.mode === 'voix' },
     { id: 'diffuse', label: 'Diffusés', test: (m) => m.status === 'diffuse' },
     { id: 'refuse', label: 'Refusés', test: (m) => m.status === 'refuse' },
@@ -82,7 +83,7 @@
   </div>
 
   <div class="tabs">
-    {#each TABS as t}<button class:on={tab === t.id} onclick={() => (tab = t.id)}>{t.label}{#if count(t.id)} <span class="badge">{count(t.id)}</span>{/if}</button>{/each}
+    {#each TABS.filter((t) => t.id !== 'journal' || on('bulletin') || count('journal')) as t}<button class:on={tab === t.id} onclick={() => (tab = t.id)}>{t.label}{#if count(t.id)} <span class="badge">{count(t.id)}</span>{/if}</button>{/each}
   </div>
 
   <div class="list">
@@ -112,15 +113,19 @@
           {:else if m.price && !m.paid}
             <span class="tiny muted">paiement à la radio</span>
           {/if}
-          {#if tab === 'lire'}<span class="muted">lu {m.read_count}/{m.passes}</span>{/if}
+          {#if tab === 'lire' || tab === 'journal'}<span class="muted">lu {m.read_count}/{m.passes}</span>{/if}
         </div>
         <div class="row wrap">
           {#if tab === 'nouveau'}
             <button onclick={() => update(m, { status: 'accepte', mode: 'animateur' }, 'Accepté : il apparaît dans « À lire »')}><Icon name="mic" size={14} /> Lu par l’animateur</button>
+            {#if on('bulletin')}<button onclick={() => update(m, { status: 'accepte', mode: 'journal' }, 'Accepté : il sera lu dans le prochain journal parlé')}><Icon name="clock" size={14} /> Lire dans le journal parlé</button>{/if}
             <button class="primary" onclick={() => openVoice(m)}><Icon name="sparkle" size={14} /> Voix de synthèse et programmation…</button>
             <button class="ghost right" onclick={() => update(m, { status: 'refuse' }, 'Message refusé')}>Refuser</button>
           {:else if tab === 'lire'}
             <button class="primary" onclick={() => readOnAir(m)}><Icon name="check" size={14} /> Lu à l’antenne</button>
+            <button class="ghost" onclick={() => update(m, { status: 'nouveau', mode: '' })}>Remettre à valider</button>
+          {:else if tab === 'journal'}
+            <span class="small muted grow">{m.wanted ? 'Lu dans les journaux parlés à partir de la date souhaitée' : 'Lu dans les prochains journaux parlés'}, jusqu’au nombre de passages demandé.</span>
             <button class="ghost" onclick={() => update(m, { status: 'nouveau', mode: '' })}>Remettre à valider</button>
           {:else if tab === 'voix'}
             <span class="small muted grow">Programmé : voir l’automatisation « Communiqué · {m.name} ».</span>

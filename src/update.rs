@@ -25,6 +25,9 @@ pub struct Asset {
     pub name: String,
     pub url: String,
     pub size: u64,
+    /// « sha256:… », publiée par GitHub
+    #[serde(default)]
+    pub digest: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -190,6 +193,7 @@ pub fn check(app: &App) -> Result<UpdateState> {
                     name: x["name"].as_str().unwrap_or("").into(),
                     url: x["browser_download_url"].as_str().unwrap_or("").into(),
                     size: x["size"].as_u64().unwrap_or(0),
+                    digest: x["digest"].as_str().unwrap_or("").into(),
                 })
                 .collect()
         })
@@ -214,7 +218,7 @@ fn download_to(app: &App, a: &Asset, dest: &Path) -> Result<()> {
     let mut st = load(app);
     st.progress = format!("téléchargement de {}…", a.name);
     store(app, &st);
-    let resp = http_get(&a.url)?;
+    let resp = crate::tools::long_get(&a.url)?;
     let tmp = dest.with_extension("part");
     let mut f = std::fs::File::create(&tmp)?;
     let mut r = resp.into_reader().take(2 * 1024 * 1024 * 1024);
@@ -238,6 +242,13 @@ fn download_to(app: &App, a: &Asset, dest: &Path) -> Result<()> {
     drop(f);
     if a.size > 0 && done != a.size {
         bail!("téléchargement incomplet ({done} octets sur {})", a.size);
+    }
+    // Empreinte publiée par GitHub : un fichier modifié ou abîmé est refusé
+    if let Some(sum) = a.digest.strip_prefix("sha256:") {
+        if crate::tools::sha256_hex(std::fs::File::open(&tmp)?)? != sum {
+            let _ = std::fs::remove_file(&tmp);
+            bail!("le fichier téléchargé ne correspond pas à celui publié : réessayez");
+        }
     }
     std::fs::rename(tmp, dest)?;
     Ok(())
@@ -441,7 +452,7 @@ mod tests {
     }
     #[test]
     fn fichiers() {
-        let a = |n: &str| Asset { name: n.into(), url: String::new(), size: 1 };
+        let a = |n: &str| Asset { name: n.into(), url: String::new(), size: 1, digest: String::new() };
         let list = vec![
             a("ondaria-v0.2.0-linux-x86_64.tar.gz"),
             a("ondaria-v0.2.0-linux-aarch64.tar.gz"),

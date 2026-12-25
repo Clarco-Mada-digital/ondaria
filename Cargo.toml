@@ -1,10 +1,10 @@
 [package]
 name = "ondaria"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2021"
 description = "Ondaria — automate de diffusion radio, léger, fiable et pilotable à distance"
 license = "MIT"
-rust-version = "1.80"
+rust-version = "1.92"
 
 [features]
 default = ["sortie-locale", "bureau"]
@@ -26,7 +26,7 @@ mime_guess = "2"
 mp3lame-encoder = "0.2"
 parking_lot = "0.12"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -41,6 +41,14 @@ cpal = { version = "0.15", optional = true }
 wry = { version = "0.58", optional = true }
 tao = { version = "0.38", optional = true }
 flate2 = "1"
+# archives .tar.bz2 des voix et du moteur de voix (décodeur en Rust pur)
+bzip2 = "0.6"
+# voix malgache libre : la bibliothèque ONNX est chargée depuis « outils »
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-20"] }
+
+[target.'cfg(unix)'.dependencies]
+# place libre sur le disque
+libc = "0.2"
 
 [profile.dev]
 debug = 0

@@ -5,6 +5,7 @@
 //! - yt-dlp : récupère le son de YouTube, Facebook, SoundCloud… (mis à jour chaque jour)
 //! - Deno : moteur JavaScript dont yt-dlp a besoin pour lire YouTube
 //! - Piper : voix de synthèse hors ligne (programme autonome)
+//! - sherpa-onnx : moteur des autres voix (malgache, MMS, Kokoro… voir voices.rs)
 //! - voix Piper : téléchargées à la demande depuis le catalogue officiel
 
 use anyhow::{bail, Context, Result};
@@ -113,17 +114,25 @@ pub fn unzip(data: &[u8], dest: &Path) -> Result<()> {
 
 /// Extrait une archive .tar.gz (fichiers, dossiers, liens symboliques).
 pub fn untar_gz(data: &[u8], dest: &Path) -> Result<()> {
-    let mut raw = vec![];
-    flate2::read::GzDecoder::new(data).read_to_end(&mut raw)?;
-    let octal = |b: &[u8]| -> usize {
+    untar(flate2::read::GzDecoder::new(data), dest, &|_| true)
+}
+
+/// Extrait une archive tar lue au fil de l'eau (les voix pèsent lourd : rien
+/// n'est gardé en mémoire). `keep` : quels fichiers garder, d'après leur nom.
+pub fn untar(mut r: impl Read, dest: &Path, keep: &dyn Fn(&str) -> bool) -> Result<()> {
+    let octal = |b: &[u8]| -> u64 {
         let s: String = b.iter().take_while(|c| **c != 0).map(|c| *c as char).collect();
-        usize::from_str_radix(s.trim(), 8).unwrap_or(0)
+        u64::from_str_radix(s.trim(), 8).unwrap_or(0)
     };
     let cstr = |b: &[u8]| -> String { String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())]).to_string() };
-    let mut p = 0;
     let mut long_name: Option<String> = None;
-    while p + 512 <= raw.len() {
-        let h = &raw[p..p + 512];
+    let mut h = [0u8; 512];
+    loop {
+        match r.read_exact(&mut h) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e).context("archive abîmée"),
+        }
         if h.iter().all(|c| *c == 0) {
             break;
         }
@@ -132,28 +141,35 @@ pub fn untar_gz(data: &[u8], dest: &Path) -> Result<()> {
         let mut name = cstr(&h[0..100]);
         if &h[257..262] == b"ustar" {
             let prefix = cstr(&h[345..500]);
-            if !prefix.is_empty() {
+            // (format GNU « ustar  » : ce champ contient autre chose)
+            if !prefix.is_empty() && h[262] == 0 {
                 name = format!("{prefix}/{name}");
             }
         }
-        if let Some(n) = long_name.take() {
-            name = n;
+        if kind != b'L' {
+            if let Some(n) = long_name.take() {
+                name = n;
+            }
         }
-        let body = p + 512;
-        let end = (body + size).min(raw.len());
+        let mut body = (&mut r).take(size);
         match kind {
-            b'L' => long_name = Some(cstr(&raw[body..end])),
+            b'L' => {
+                let mut v = vec![];
+                body.read_to_end(&mut v)?;
+                long_name = Some(cstr(&v));
+            }
             b'5' => {
-                if let Some(o) = safe_join(dest, &name) {
+                if let Some(o) = safe_join(dest, &name).filter(|_| keep(&name)) {
                     std::fs::create_dir_all(o)?;
                 }
             }
             b'0' | 0 | b'7' => {
-                if let Some(o) = safe_join(dest, &name) {
+                if let Some(o) = safe_join(dest, &name).filter(|_| keep(&name)) {
                     if let Some(d) = o.parent() {
                         std::fs::create_dir_all(d)?;
                     }
-                    std::fs::write(&o, &raw[body..end])?;
+                    let n = std::io::copy(&mut body, &mut std::fs::File::create(&o)?)?;
+                    anyhow::ensure!(n == size, "archive tronquée");
                     if octal(&h[100..108]) & 0o111 != 0 {
                         set_exec(&o);
                     }
@@ -161,7 +177,7 @@ pub fn untar_gz(data: &[u8], dest: &Path) -> Result<()> {
             }
             b'2' => {
                 #[cfg(unix)]
-                if let Some(o) = safe_join(dest, &name) {
+                if let Some(o) = safe_join(dest, &name).filter(|_| keep(&name)) {
                     let target = cstr(&h[157..257]);
                     if !target.starts_with('/') && !target.contains("..") {
                         if let Some(d) = o.parent() {
@@ -174,14 +190,38 @@ pub fn untar_gz(data: &[u8], dest: &Path) -> Result<()> {
             }
             _ => {} // en-têtes étendus, etc.
         }
-        p = body + size.div_ceil(512) * 512;
+        // ce qui n'a pas été lu, puis le remplissage jusqu'au bloc suivant
+        std::io::copy(&mut body, &mut std::io::sink())?;
+        std::io::copy(&mut (&mut r).take(size.div_ceil(512) * 512 - size), &mut std::io::sink())?;
     }
     Ok(())
 }
 
+/// Requête pour un gros fichier : aucune limite de durée totale (les connexions
+/// lentes finissent aussi), mais on abandonne si plus rien n'arrive pendant 1 min.
+pub fn long_get(url: &str) -> Result<ureq::Response> {
+    use std::time::Duration;
+    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(30)).timeout_read(Duration::from_secs(60)).build();
+    agent.get(url).call().with_context(|| format!("téléchargement de {url}"))
+}
+
+pub fn sha256_hex(data: impl Read) -> Result<String> {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    let mut r = data;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            return Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect());
+        }
+        h.update(&buf[..n]);
+    }
+}
+
 fn fetch_bytes(url: &str) -> Result<Vec<u8>> {
     tracing::info!("téléchargement {url}");
-    let resp = ureq::get(url).timeout(std::time::Duration::from_secs(900)).call().with_context(|| format!("téléchargement de {url}"))?;
+    let resp = long_get(url)?;
     let mut v = vec![];
     resp.into_reader().take(500 * 1024 * 1024).read_to_end(&mut v)?;
     Ok(v)
@@ -190,14 +230,17 @@ fn fetch_bytes(url: &str) -> Result<Vec<u8>> {
 /// Télécharge une archive et l'installe dans `outils/<nom>` (remplacement atomique).
 fn install_archive(data_dir: &Path, name: &str, url: &str) -> Result<PathBuf> {
     let bytes = fetch_bytes(url)?;
+    install_with(data_dir, name, |tmp| if url.ends_with(".zip") { unzip(&bytes, tmp) } else { untar_gz(&bytes, tmp) })
+}
+
+fn install_with(data_dir: &Path, name: &str, extract: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
     let base = dir(data_dir);
     let tmp = base.join(format!("{name}.nouveau"));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
-    if url.ends_with(".zip") {
-        unzip(&bytes, &tmp)?;
-    } else {
-        untar_gz(&bytes, &tmp)?;
+    if let Err(e) = extract(&tmp) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(e);
     }
     let target = base.join(name);
     let old = base.join(format!("{name}.ancien"));
@@ -326,6 +369,83 @@ pub fn piper(data_dir: &Path, force: bool) -> Result<PathBuf> {
     Ok(p)
 }
 
+/// Bibliothèques placées à côté d'un programme (Linux, macOS).
+pub fn library_path(cmd: &mut std::process::Command, bin: &Path) {
+    let Some(root) = bin.parent().and_then(|p| p.parent()) else { return };
+    let lib = root.join("lib");
+    if cfg!(target_os = "linux") {
+        cmd.env("LD_LIBRARY_PATH", lib);
+    } else if cfg!(target_os = "macos") {
+        cmd.env("DYLD_LIBRARY_PATH", lib);
+    }
+}
+
+// ------------------------------------------------------------------ sherpa-onnx (autres voix)
+
+const SHERPA_VERSION: &str = "1.13.8";
+
+/// Archive du moteur pour cet ordinateur, et son empreinte.
+fn sherpa_asset() -> (&'static str, &'static str) {
+    if cfg!(windows) {
+        ("win-x64-shared-MT-Release", "6dffdc715a4465b989446a6105265d2cb345e7101591a17d35534b6758f6e8df")
+    } else if cfg!(target_os = "macos") {
+        if cfg!(target_arch = "aarch64") {
+            ("osx-arm64-shared", "b10e5c7e2c30ea03de9c442655d14860d9edc475c6251d58a8f5f06e913a1d56")
+        } else {
+            ("osx-x64-shared", "54aad64acee9d2d596535a6080d6f22602a720af5460e1d50461b1e1b06bee40")
+        }
+    } else if cfg!(target_arch = "aarch64") {
+        ("linux-aarch64-shared-cpu", "4e3734f82bc1379fd91f219f5869c7e9d03b7a4f7561907d8abca4849c51a789")
+    } else if cfg!(target_arch = "arm") {
+        ("linux-arm-gnueabihf-shared", "832c200eb361e361c587812f116436760e7728d2ee93ea4759ad5d59ab5c2e6c")
+    } else {
+        ("linux-x64-shared", "c0bdb7907d3a74bba1d55d22bf4d9fa75586cf1530614ebe88a27b9118e015c4")
+    }
+}
+
+/// Le programme en ligne de commande lit mal les accents sous Windows : les
+/// paquets qui en dépendent n'y sont pas proposés (MMS et mg-voca, si).
+pub fn has_sherpa_cli() -> bool {
+    !cfg!(windows)
+}
+
+pub fn sherpa_path(data_dir: &Path) -> Option<PathBuf> {
+    find_file(&dir(data_dir).join("sherpa"), &exe("sherpa-onnx-offline-tts"))
+}
+
+pub fn onnx_library(data_dir: &Path) -> Option<PathBuf> {
+    let name = if cfg!(windows) {
+        "onnxruntime.dll"
+    } else if cfg!(target_os = "macos") {
+        "libonnxruntime.dylib"
+    } else {
+        "libonnxruntime.so"
+    };
+    find_file(&dir(data_dir).join("sherpa"), name)
+}
+
+/// Moteur sherpa-onnx : on ne garde que la synthèse vocale et ses bibliothèques.
+pub fn sherpa(data_dir: &Path, force: bool) -> Result<PathBuf> {
+    if !force {
+        if let Some(p) = sherpa_path(data_dir) {
+            return Ok(p);
+        }
+    }
+    let (asset, sum) = sherpa_asset();
+    let bytes = fetch_bytes(&format!("https://github.com/k2-fsa/sherpa-onnx/releases/download/v{SHERPA_VERSION}/sherpa-onnx-v{SHERPA_VERSION}-{asset}.tar.bz2"))?;
+    anyhow::ensure!(sha256_hex(&bytes[..])? == sum, "moteur de voix : téléchargement abîmé, réessayez");
+    let program = exe("sherpa-onnx-offline-tts");
+    install_with(data_dir, "sherpa", |tmp| {
+        untar(bzip2::read::BzDecoder::new(&bytes[..]), tmp, &|n| {
+            let file = n.rsplit('/').next().unwrap_or("");
+            file == program || (file.contains("onnxruntime") && !file.contains("providers") && !n.contains("/include/"))
+        })
+    })?;
+    let p = sherpa_path(data_dir).context("moteur de voix : programme introuvable dans l'archive")?;
+    set_exec(&p);
+    Ok(p)
+}
+
 // ------------------------------------------------------------------ Voix Piper
 
 pub const DEFAULT_VOICE: &str = "fr_FR-siwis-medium";
@@ -432,7 +552,7 @@ fn real_path(p: &Path) -> PathBuf {
 /// Fichiers recalculés à la demande (cache du catalogue, réglages compatibles) :
 /// en cas de doublon, celui de l'arrivée suffit.
 fn disposable(name: &str) -> bool {
-    name == "catalogue.json" || name.ends_with(".compat.json")
+    (name.starts_with("catalogue") && name.ends_with(".json")) || name.ends_with(".compat.json")
 }
 
 fn merge_into(src: &Path, dst: &Path, base: &Path, report: &mut MoveReport) -> Result<()> {
@@ -489,6 +609,15 @@ fn voice_remote_path(key: &str) -> Option<String> {
     Some(format!("{family}/{code}/{name}/{quality}/{key}"))
 }
 
+pub fn valid_key(key: &str) -> bool {
+    !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+}
+
+/// Fichier absent ou trop ancien (en secondes) ?
+pub fn older_than(p: &Path, secs: u64) -> bool {
+    std::fs::metadata(p).and_then(|m| m.modified()).map(|t| t.elapsed().map(|e| e.as_secs() > secs).unwrap_or(true)).unwrap_or(true)
+}
+
 pub fn voice_installed(data_dir: &Path, key: &str) -> bool {
     let d = voices_dir(data_dir);
     d.join(format!("{key}.onnx")).exists() && d.join(format!("{key}.onnx.json")).exists()
@@ -497,7 +626,7 @@ pub fn voice_installed(data_dir: &Path, key: &str) -> bool {
 /// Le modèle d'une voix (téléchargé au premier besoin).
 pub fn voice_model(data_dir: &Path, key: &str) -> Result<PathBuf> {
     let key = if key.trim().is_empty() { DEFAULT_VOICE } else { key.trim() };
-    anyhow::ensure!(key.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)), "nom de voix invalide");
+    anyhow::ensure!(valid_key(key), "nom de voix invalide");
     let d = voices_dir(data_dir);
     std::fs::create_dir_all(&d)?;
     let remote = voice_remote_path(key).context("nom de voix invalide")?;
@@ -541,7 +670,7 @@ pub fn voice_config(data_dir: &Path, key: &str) -> Result<PathBuf> {
 }
 
 pub fn voice_remove(data_dir: &Path, key: &str) -> Result<()> {
-    anyhow::ensure!(key.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)), "nom de voix invalide");
+    anyhow::ensure!(valid_key(key), "nom de voix invalide");
     for ext in [".onnx", ".onnx.json", ".compat.json"] {
         let _ = std::fs::remove_file(voices_dir(data_dir).join(format!("{key}{ext}")));
     }
@@ -564,21 +693,42 @@ pub fn voice_speakers(data_dir: &Path, key: &str) -> Vec<(String, u32)> {
 #[derive(Serialize, Clone)]
 pub struct VoiceInfo {
     pub key: String,
+    /// Nom lisible (vide = la clé).
+    pub label: String,
     pub language: String,
     pub code: String,
     pub quality: String,
     pub speakers: Vec<String>,
     pub size_mb: f64,
     pub installed: bool,
+    pub license: String,
+    /// Interdite pour un usage commercial (pubs, messages payants…).
+    pub non_commercial: bool,
+    /// Publiée récemment.
+    pub is_new: bool,
 }
 
-/// Catalogue officiel des voix Piper (gardé une semaine en cache).
-pub fn catalogue(data_dir: &Path) -> Result<Vec<VoiceInfo>> {
+/// Toutes les voix : Piper, malgache, MMS, sherpa-onnx.
+pub fn catalogue(data_dir: &Path, force: bool) -> Result<Vec<VoiceInfo>> {
+    let piper = piper_catalogue(data_dir, force);
+    let mut out = crate::voices::catalogue(data_dir, force);
+    match piper {
+        Ok(p) => out.extend(p),
+        // (au moins une autre liste a été lue : on montre ce qu'on a)
+        Err(e) if out.len() > 1 => tracing::warn!("{e:#}"),
+        Err(e) => return Err(e),
+    }
+    out.sort_by(|a, b| (&a.code, a.non_commercial, &a.key).cmp(&(&b.code, b.non_commercial, &b.key)));
+    crate::voices::mark_new(data_dir, &mut out);
+    Ok(out)
+}
+
+/// Catalogue officiel des voix Piper (relu une fois par jour).
+fn piper_catalogue(data_dir: &Path, force: bool) -> Result<Vec<VoiceInfo>> {
     let d = voices_dir(data_dir);
     std::fs::create_dir_all(&d)?;
     let cache = d.join("catalogue.json");
-    let old = std::fs::metadata(&cache).and_then(|m| m.modified()).map(|t| t.elapsed().map(|e| e.as_secs() > 7 * 86400).unwrap_or(true)).unwrap_or(true);
-    if old {
+    if force || older_than(&cache, 86_400) {
         if let Err(e) = crate::remote::download(&format!("{VOICES_BASE}voices.json"), &cache) {
             if !cache.exists() {
                 return Err(e.context("catalogue des voix injoignable"));
@@ -605,9 +755,12 @@ pub fn catalogue(data_dir: &Path) -> Result<Vec<VoiceInfo>> {
             speakers: speakers.into_iter().map(|s| s.0).collect(),
             size_mb: (size as f64 / 1e5).round() / 10.0,
             installed: voice_installed(data_dir, key),
+            label: String::new(),
+            license: "libre (projet Piper)".into(),
+            non_commercial: false,
+            is_new: false,
         });
     }
-    out.sort_by(|a, b| (&a.code, &a.key).cmp(&(&b.code, &b.key)));
     Ok(out)
 }
 
@@ -702,7 +855,9 @@ pub fn status(data_dir: &Path) -> Vec<ToolStatus> {
     let pp = piper_path(data_dir);
     let voices = std::fs::read_dir(voices_dir(data_dir))
         .map(|rd| rd.flatten().filter(|e| e.path().extension().map(|x| x == "onnx").unwrap_or(false)).count())
-        .unwrap_or(0);
+        .unwrap_or(0)
+        + crate::voices::list_installed(data_dir).len();
+    let sh = sherpa_path(data_dir);
     vec![
         ToolStatus {
             id: "yt-dlp",
@@ -735,6 +890,16 @@ pub fn status(data_dir: &Path) -> Vec<ToolStatus> {
             size_mb: mb(dir_size(&d.join("piper"))),
         },
         ToolStatus {
+            id: "sherpa",
+            name: "Moteur des autres voix",
+            desc: "Voix malgache, MMS (plus de 1000 langues), Kokoro… Projet libre sherpa-onnx, installé à la première de ces voix.",
+            installed: sh.is_some(),
+            ours: true,
+            path: sh.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+            version: if sh.is_some() { SHERPA_VERSION.into() } else { String::new() },
+            size_mb: mb(dir_size(&d.join("sherpa"))),
+        },
+        ToolStatus {
             id: "whisper",
             name: "Whisper",
             desc: "Retranscription des émissions (fonction optionnelle), hors ligne. Installé au premier usage.",
@@ -747,7 +912,7 @@ pub fn status(data_dir: &Path) -> Vec<ToolStatus> {
         ToolStatus {
             id: "voix",
             name: "Voix",
-            desc: "Les voix installées (fichiers de modèle Piper).",
+            desc: "Les voix installées.",
             installed: voices > 0,
             ours: true,
             path: voices_dir(data_dir).to_string_lossy().to_string(),
@@ -763,6 +928,7 @@ pub fn install(data_dir: &Path, id: &str) -> Result<()> {
         "yt-dlp" => ytdlp(data_dir, true).map(|_| ()),
         "deno" => deno(data_dir, true).map(|_| ()),
         "piper" => piper(data_dir, true).map(|_| ()),
+        "sherpa" => sherpa(data_dir, true).map(|_| ()),
         "voix" => voice_model(data_dir, DEFAULT_VOICE).map(|_| ()),
         "whisper" => whisper(data_dir, true).map(|_| ()),
         _ => bail!("outil inconnu"),
@@ -781,6 +947,9 @@ pub fn uninstall(data_dir: &Path, id: &str) -> Result<()> {
         }
         "piper" => {
             let _ = std::fs::remove_dir_all(d.join("piper"));
+        }
+        "sherpa" => {
+            let _ = std::fs::remove_dir_all(d.join("sherpa"));
         }
         "whisper" => {
             let _ = std::fs::remove_file(d.join(exe("whisperfile")));

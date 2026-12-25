@@ -15,7 +15,7 @@
   const TABS = [
     { id: 'creations', label: 'Créations', icon: 'sparkle', desc: 'Jingles, promos, messages, dédicaces… : un texte, une voix, un fond musical. Le résultat va dans la bibliothèque.' },
     { id: 'express', label: 'Annonce express', icon: 'mic', desc: 'Tapez, et la voix le dit à l’antenne tout de suite : par-dessus la musique, maintenant, ou après le titre.' },
-    { id: 'voix', label: 'Voix', icon: 'wave', desc: 'Des dizaines de voix dans plus de 30 langues, hors ligne. Installez celles qui vous plaisent.' },
+    { id: 'voix', label: 'Voix', icon: 'wave', desc: 'Des centaines de voix, dont le malgache, hors ligne. Installez celles qui vous plaisent : les nouvelles publiées apparaissent ici toutes seules.' },
     { id: 'outils', label: 'Outils embarqués', icon: 'tool', desc: 'Ondaria apporte ses propres outils, à jour, sans rien installer sur l’ordinateur (ni Python, ni pip).' },
   ];
   const cur = $derived(TABS.find((t) => t.id === tab));
@@ -214,16 +214,37 @@
   let lang = $state('fr');
   let q = $state('');
   let installing = $state('');
-  async function loadCatalogue() {
+  let catBusy = $state(false);
+  let onlyFree = $state(false);
+  const MAX_SHOWN = 150; // (plus de 1300 voix : la page resterait figée)
+  async function loadCatalogue(maj = false) {
     catErr = '';
-    catalogue = await get('/voix').catch((e) => { catErr = e.message; return null; });
+    catBusy = true;
+    const c = await get('/voix' + (maj ? '?maj=true' : '')).catch((e) => { catErr = e.message; return null; });
+    catBusy = false;
+    if (c) catalogue = c;
   }
-  const langs = $derived(catalogue ? [...new Set(catalogue.map((v) => v.code.split('_')[0]))].sort() : []);
-  const shown = $derived((catalogue || []).filter((v) => (!lang || v.code.startsWith(lang + '_') || v.code === lang) && (!q || (v.key + v.language).toLowerCase().includes(q.toLowerCase()))));
+  const family = (v) => v.code.split(/[_-]/)[0];
+  const names = new Intl.DisplayNames(['fr'], { type: 'language', fallback: 'none' });
+  const langs = $derived.by(() => {
+    const m = new Map();
+    for (const v of catalogue || []) {
+      const c = family(v);
+      let n = '';
+      try { n = names.of(c); } catch {}
+      if (!m.has(c)) m.set(c, { c, n: c === 'multi' ? 'plusieurs langues' : n || v.language, k: 0 });
+      m.get(c).k++;
+    }
+    const top = ['mg', 'fr', 'en', 'multi'];
+    const rank = (c) => (top.includes(c) ? top.indexOf(c) : top.length);
+    return [...m.values()].sort((a, b) => rank(a.c) - rank(b.c) || a.n.localeCompare(b.n));
+  });
+  const fresh = $derived((catalogue || []).filter((v) => v.is_new));
+  const shown = $derived((catalogue || []).filter((v) => (!lang || (lang === '*new' ? v.is_new : family(v) === lang)) && (!onlyFree || !v.non_commercial) && (!q || (v.key + v.label + v.language).toLowerCase().includes(q.toLowerCase()))));
   async function installVoice(v) {
     installing = v.key;
     try {
-      await act(() => post(`/voix/${v.key}`), `Voix ${v.key} installée`);
+      await act(() => post(`/voix/${v.key}`), `Voix ${v.label || v.key} installée`);
       v.installed = true;
       loadMeta();
     } finally {
@@ -231,15 +252,16 @@
     }
   }
   async function removeVoice(v) {
-    if (!confirm(`Supprimer la voix ${v.key} ?`)) return;
+    if (!confirm(`Supprimer la voix ${v.label || v.key} ?`)) return;
     await act(() => del(`/voix/${v.key}`));
     v.installed = false;
     loadMeta();
   }
-  const SAMPLE = { fr: 'Bonjour, vous écoutez {station}. Bonne écoute !', en: 'Hello, you are listening to {station}. Enjoy!', es: 'Hola, estás escuchando {station}.', de: 'Hallo, Sie hören {station}.', it: 'Ciao, state ascoltando {station}.', pt: 'Olá, você está ouvindo {station}.', sw: 'Habari, unasikiliza {station}.' };
+  const SAMPLE = { mg: 'Miarahaba anao, mihaino ny {station} ianao.', multi: 'Bonjour, vous écoutez {station}. Bonne écoute !', fr: 'Bonjour, vous écoutez {station}. Bonne écoute !', en: 'Hello, you are listening to {station}. Enjoy!', es: 'Hola, estás escuchando {station}.', de: 'Hallo, Sie hören {station}.', it: 'Ciao, state ascoltando {station}.', pt: 'Olá, você está ouvindo {station}.', sw: 'Habari, unasikiliza {station}.' };
   async function sampleVoice(v, speaker) {
     if (!v.installed) await installVoice(v);
-    await listen('', { text: SAMPLE[v.code.split('_')[0]] || SAMPLE.en, voice: { voice: v.key, speaker, speed: 1, pause: 0.3 } });
+    if (!v.installed) return;
+    await listen('', { text: SAMPLE[family(v)] || SAMPLE.en, voice: { voice: v.key, speaker, speed: 1, pause: 0.3 } });
   }
 
   // ---------------------------------------------------------------- Outils
@@ -300,7 +322,7 @@
     return () => window.removeEventListener('hashchange', h);
   });
   $effect(() => {
-    if (tab === 'voix' && !catalogue) loadCatalogue();
+    if (tab === 'voix' && !catalogue && !catBusy && !catErr) loadCatalogue();
     if (tab === 'outils') { loadTools(); loadVoicesDir(); }
   });
 </script>
@@ -310,7 +332,7 @@
     <label class="field"><span>Voix</span>
       <select bind:value={v.voice} onchange={() => { v.speaker = null; onchange?.(); }}>
         <option value="">Française par défaut (Siwis)</option>
-        {#each meta?.voices || [] as x}{#if x.key !== meta.default_voice}<option value={x.key}>{x.key}</option>{/if}{/each}
+        {#each meta?.voices || [] as x}{#if x.key !== meta.default_voice}<option value={x.key}>{x.label || x.key}</option>{/if}{/each}
       </select>
       <small><button class="linkish" onclick={() => (tab = 'voix')}>+ d’autres voix…</button></small>
     </label>
@@ -519,21 +541,26 @@
   {:else if tab === 'voix'}
     <div class="panel col">
       <div class="row wrap">
-        <select bind:value={lang}>
+        <select bind:value={lang} style="max-width:260px">
           <option value="">Toutes les langues</option>
-          {#each langs as l}<option value={l}>{l}</option>{/each}
+          {#if fresh.length}<option value="*new">Nouveautés ({fresh.length})</option>{/if}
+          {#each langs as l}<option value={l.c}>{l.n} ({l.k})</option>{/each}
         </select>
-        <input class="grow" bind:value={q} placeholder="Chercher une voix…" />
+        <input class="grow" style="min-width:180px" bind:value={q} placeholder="Chercher une voix…" />
+        <label class="check small"><input type="checkbox" bind:checked={onlyFree} /> Usage commercial permis</label>
+        <button class="small" disabled={catBusy} onclick={() => loadCatalogue(true)} title="Relire les listes en ligne maintenant (fait tout seul chaque jour)"><Icon name="refresh" size={13} /> {catBusy ? 'Recherche…' : 'Chercher des nouveautés'}</button>
         <span class="small muted">{shown.length} voix · installée = ✓</span>
       </div>
       {#if catErr}<div class="chip warn">Catalogue injoignable : {catErr}</div>{/if}
       {#if !catalogue && !catErr}<div class="muted small">Chargement du catalogue…</div>{/if}
       <div class="voices">
-        {#each shown as v (v.key)}
+        {#each shown.slice(0, MAX_SHOWN) as v (v.key)}
           <div class="voice" class:inst={v.installed}>
             <div class="grow" style="min-width:0">
-              <b class="mono small">{v.installed ? '✓ ' : ''}{v.key}</b>
-              <div class="tiny muted">{v.language} · qualité {v.quality} · {v.size_mb} Mo{v.speakers.length > 1 ? ` · ${v.speakers.length} voix` : ''}</div>
+              <b class="small" class:mono={!v.label}>{v.installed ? '✓ ' : ''}{v.label || v.key}</b>
+              {#if v.is_new}<span class="chip small">nouveau</span>{/if}
+              {#if v.non_commercial}<span class="chip warn small" title="{v.license} : ni pubs, ni messages payants, ni radio commerciale">non commercial</span>{/if}
+              <div class="tiny muted" title={v.license}>{v.language}{v.quality ? ` · qualité ${v.quality}` : ''} · {v.size_mb} Mo{v.speakers.length > 1 ? ` · ${v.speakers.length} voix` : ''}</div>
             </div>
             <button class="ghost icon" title="Écouter (installe la voix si besoin)" disabled={!!installing || !!busy} onclick={() => sampleVoice(v, v.speakers.length > 1 ? 0 : null)}><Icon name="play" size={14} /></button>
             {#if v.installed}
@@ -544,7 +571,8 @@
           </div>
         {/each}
       </div>
-      <div class="tiny muted">Voix libres du projet Piper. Pas encore de voix malgache dans le catalogue : la voix française lit correctement la plupart des noms malgaches ; vous pouvez aussi enregistrer les vôtres.</div>
+      {#if shown.length > MAX_SHOWN}<div class="small muted">Les {MAX_SHOWN} premières sont affichées : choisissez une langue ou cherchez un nom pour voir les autres.</div>{/if}
+      <div class="tiny muted">La liste est relue chaque jour : les nouvelles voix publiées y apparaissent toutes seules. Voix <b>MMS</b> (Meta) : plus de 1000 langues, mais interdites pour un usage commercial, lentes sur un petit ordinateur, et elles ne lisent pas les chiffres (sauf en malgache) : écrivez les nombres en lettres.</div>
     </div>
 
   {:else if tab === 'outils'}
@@ -569,7 +597,7 @@
       {#if vdir}
         <div class="panel col">
           <div><b>Dossier des voix</b> {#if vdir.custom}<span class="chip small">dossier choisi</span>{/if}</div>
-          <div class="small muted">Où sont rangées les voix Piper (.onnx). Choisissez un dossier commun à vos autres programmes (Orbit…) pour ne garder qu’un exemplaire de chaque voix sur l’ordinateur.</div>
+          <div class="small muted">Où sont rangées les voix. Choisissez un dossier commun à vos autres programmes (Orbit…) pour ne garder qu’un exemplaire de chaque voix sur l’ordinateur.</div>
           <div class="tiny muted mono ellipsis">{vdir.path} · {vdir.size_mb} Mo</div>
           {#if isAdmin}
             <div class="row wrap">

@@ -110,10 +110,9 @@
   function secSummary(k) {
     if (!sel) return '';
     if (k === 1) {
-      if (sel.origin === 'folder') return sel.folder ? basename(sel.folder) : 'aucun dossier choisi';
+      if (sel.origin === 'folder') return (sel.folder ? basename(sel.folder) : 'aucun dossier choisi') + (sel.folder_links ? ` · sinon ${nLinks} lien(s)` : '');
       if (sel.origin === 'rss') return host(sel.rss_url) || 'adresse à renseigner';
-      const n = urlsText.split('\n').filter((x) => x.trim()).length;
-      return `${n} lien(s) · ${LINK_ORDERS.find((o) => o.id === (sel.link_order || ''))?.label.toLowerCase()}`;
+      return `${nLinks} lien(s)${sel.link_first && nLinks > 1 ? ' dans l’ordre' : ''} · ${LINK_ORDERS.find((o) => o.id === (sel.link_order || ''))?.label.toLowerCase()}`;
     }
     if (k === 2) {
       const every = sel.check_every_min > 0 ? `toutes les ${everyN} ${UNITS.find((u) => u[1] === everyUnit)?.[2]}` : 'vérification automatique';
@@ -129,6 +128,10 @@
     if (k === 5) return MISSING.find((x) => x.id === sel.missing)?.label || '';
     return '';
   }
+
+  const nLinks = $derived(urlsText.split('\n').filter((x) => x.trim()).length);
+  // Cette source télécharge-t-elle quelque chose ?
+  const remote = $derived(!!sel && (sel.origin !== 'folder' || sel.folder_links));
 
   const ORIGINS = [
     { id: 'folder', icon: 'folder', label: 'Dossier local' },
@@ -148,7 +151,7 @@
     preview = await get(`/sources/${sel.id}/preview`).catch(() => null);
   }
   function select(s) {
-    sel = { link_include: '', link_exclude: '', link_search_in: 'title', link_max_age_days: 0, link_scan: 15, check_every_min: 0, check_days: [], archive_dir: '', check_from: '', check_until: '', one_per_day: false, category: '', link_order: '', link_loop: true, ...clone(s) };
+    sel = { link_include: '', link_exclude: '', link_search_in: 'title', link_max_age_days: 0, link_scan: 15, check_every_min: 0, check_days: [], archive_dir: '', check_from: '', check_until: '', one_per_day: false, category: '', link_order: '', link_loop: true, link_first: false, folder_links: false, ...clone(s) };
     linkTest = null;
     sel.date_patterns = [...new Set((sel.date_patterns || []).map(canon))];
     urlsText = (sel.urls || []).join('\n');
@@ -157,7 +160,7 @@
     loadPreview();
   }
   function create() {
-    sel = { name: 'Nouvelle source', color: PALETTE[sources.length % PALETTE.length], origin: 'folder', folder: '', urls: [], rss_url: '', rss_keep: 5, recursive: false, mode: 'date', date_patterns: [], date_offset: 0, missing: 'skip', fallback_path: '', sequence_loop: true, kind: 'show', count: 1, advance: 'each_play', advance_every: 3, repeat_each: 1, random_no_repeat: true, fixed_file: '', link_include: '', link_exclude: '', link_search_in: 'title', link_max_age_days: 0, link_scan: 15, check_every_min: 0, check_days: [], archive_dir: '', check_from: '', check_until: '', one_per_day: false, link_order: '', link_loop: true };
+    sel = { name: 'Nouvelle source', color: PALETTE[sources.length % PALETTE.length], origin: 'folder', folder: '', urls: [], rss_url: '', rss_keep: 5, recursive: false, mode: 'date', date_patterns: [], date_offset: 0, missing: 'skip', fallback_path: '', sequence_loop: true, kind: 'show', count: 1, advance: 'each_play', advance_every: 3, repeat_each: 1, random_no_repeat: true, fixed_file: '', link_include: '', link_exclude: '', link_search_in: 'title', link_max_age_days: 0, link_scan: 15, check_every_min: 0, check_days: [], archive_dir: '', check_from: '', check_until: '', one_per_day: false, link_order: '', link_loop: true, link_first: false, folder_links: false };
     openSec = { 1: true, 2: true, 3: true, 4: true, 5: true };
     urlsText = '';
     preview = null;
@@ -166,7 +169,7 @@
   async function save() {
     sel.urls = urlsText.split('\n').map((s) => s.trim()).filter(Boolean);
     const { remote_status, remote_next, ...data } = sel;
-    sel = await act(() => docs.save('sources', data), sel.origin === 'folder' ? 'Source enregistrée' : 'Source enregistrée — téléchargement en arrière-plan');
+    sel = await act(() => docs.save('sources', data), !remote ? 'Source enregistrée' : 'Source enregistrée — téléchargement en arrière-plan');
     dirty = false;
     await load();
     loadPreview();
@@ -228,53 +231,23 @@
   const wd = (s) => DAYS[(new Date(s + 'T12:00').getDay() + 6) % 7];
 </script>
 
-<div class="split">
-  <div class="col">
-    <button class="primary" onclick={create}><Icon name="plus" size={15} /> Nouvelle source</button>
-    <div class="card-list">
-      {#each sources as s (s.id)}
-        <button class="item-card" class:sel={sel?.id === s.id} onclick={() => select(s)}>
-          <span class="swatch" style="background:{s.color}"></span>
-          <span class="grow" style="min-width:0">
-            <b class="ellipsis" style="display:block">{s.name}</b>
-            <span class="tiny muted">{MODES.find((m) => m.id === s.mode)?.label} · {ORIGINS.find((o) => o.id === s.origin)?.label}</span>
-            {#if s.remote_status}<span class="tiny" style="display:block;color:{s.remote_status.ok ? 'var(--ok)' : 'var(--warn)'}">{s.remote_status.files} en cache · {s.remote_status.message}</span>{/if}
-          </span>
-        </button>
-      {:else}
-        <div class="empty small">Une source est un dossier « intelligent » : Ondaria sait quel fichier y prendre selon la règle choisie.</div>
-      {/each}
-    </div>
-  </div>
-
-  {#if sel}
-    <div class="col">
-      <div class="panel col">
-        <div class="row">
-          <input class="title-input grow" bind:value={sel.name} oninput={() => (dirty = true)} />
-          <input type="color" bind:value={sel.color} oninput={() => (dirty = true)} />
-        </div>
-
-        <details class="sec" bind:open={openSec[1]}>
-          <summary><span class="n">1</span><b>Provenance</b><span class="sum">{secSummary(1)}</span></summary>
-          <div class="sec-body">
-        <div class="seg">
-          {#each ORIGINS as o}<button class:on={sel.origin === o.id} onclick={() => { sel.origin = o.id; dirty = true; }}><Icon name={o.icon} size={14} /> {o.label}</button>{/each}
-        </div>
-        {#if sel.origin === 'folder'}
-          <div class="row">
-            <input class="grow mono small" bind:value={sel.folder} placeholder="Dossier…" oninput={() => (dirty = true)} />
-            <button onclick={() => (picking = 'dir')}><Icon name="folder" size={14} /> Parcourir</button>
-          </div>
-          <label class="check small"><input type="checkbox" bind:checked={sel.recursive} onchange={() => (dirty = true)} /> Inclure les sous-dossiers
-            <span class="tiny muted">— ex. 2025 / Janvier / 1. Titre.mp3 : les années, puis les mois (même écrits en lettres), puis les numéros sont pris dans l'ordre.</span></label>
-        {:else if sel.origin === 'urls'}
+{#snippet linksForm()}
           <label class="field"><span>Liens (un par ligne)</span>
             <textarea rows="4" class="mono small" bind:value={urlsText} oninput={() => (dirty = true)} placeholder={'https://exemple.com/emission.mp3\nhttps://www.youtube.com/watch?v=…\nhttps://www.youtube.com/playlist?list=…\nhttps://www.facebook.com/…/videos/…'}></textarea>
             <small>Liens directs vers un fichier audio, mais aussi <b>YouTube</b> (vidéos et playlists), <b>Facebook</b>, SoundCloud, Vimeo, Dailymotion, Mixcloud, TikTok… (plus de 1000 sites, grâce à l'outil libre yt-dlp, installé automatiquement).
               Le son est téléchargé à l'avance, gardé sur le disque, et nommé avec sa date de publication : la diffusion marche même sans Internet.
               <br />⚠ N'utilisez que des contenus que vous avez le droit de diffuser.</small>
           </label>
+          {#if nLinks > 1}
+            <div class="field"><span>Avec plusieurs liens</span>
+              <div class="modes small-modes">
+                <button class="mode" class:on={!sel.link_first} onclick={() => { sel.link_first = false; dirty = true; }}><b>Prendre dans tous</b><span class="tiny muted">pour la musique : tout est mélangé</span></button>
+                <button class="mode" class:on={sel.link_first} onclick={() => { sel.link_first = true; dirty = true; }}><b>Dans l’ordre</b><span class="tiny muted">pour une émission : le 2ᵉ lien seulement si le 1ᵉʳ n’a rien, etc.</span></button>
+              </div>
+              {#if sel.link_first}<small>« N’a rien » = pas de publication {sel.link_max_age_days > 1 ? `des ${sel.link_max_age_days} derniers jours` : 'd’aujourd’hui'} qui corresponde aux mots-clés (réglable avec « Date de publication »), ou lien en panne.
+                Si le premier lien publie plus tard, avant l’émission, c’est lui qui passe.</small>{/if}
+            </div>
+          {/if}
           <div class="sub">Que récupérer sur ces pages ?</div>
           <div class="small muted" style="margin-top:-6px">Une chaîne YouTube entière (ex. https://www.youtube.com/@MaChaine) : Ondaria n'y prend que les vidéos qui correspondent.</div>
           <div class="grid2">
@@ -329,17 +302,64 @@
               {/each}
             </div>
           {/if}
+{/snippet}
+
+<div class="split">
+  <div class="col">
+    <button class="primary" onclick={create}><Icon name="plus" size={15} /> Nouvelle source</button>
+    <div class="card-list">
+      {#each sources as s (s.id)}
+        <button class="item-card" class:sel={sel?.id === s.id} onclick={() => select(s)}>
+          <span class="swatch" style="background:{s.color}"></span>
+          <span class="grow" style="min-width:0">
+            <b class="ellipsis" style="display:block">{s.name}</b>
+            <span class="tiny muted">{MODES.find((m) => m.id === s.mode)?.label} · {ORIGINS.find((o) => o.id === s.origin)?.label}</span>
+            {#if s.remote_status}<span class="tiny ellipsis" title={s.remote_status.message} style="display:block;color:{s.remote_status.ok ? 'var(--ok)' : 'var(--warn)'}">{s.remote_status.files} en cache · {s.remote_status.message}</span>{/if}
+          </span>
+        </button>
+      {:else}
+        <div class="empty small">Une source est un dossier « intelligent » : Ondaria sait quel fichier y prendre selon la règle choisie.</div>
+      {/each}
+    </div>
+  </div>
+
+  {#if sel}
+    <div class="col">
+      <div class="panel col">
+        <div class="row">
+          <input class="title-input grow" bind:value={sel.name} oninput={() => (dirty = true)} />
+          <input type="color" bind:value={sel.color} oninput={() => (dirty = true)} />
+        </div>
+
+        <details class="sec" bind:open={openSec[1]}>
+          <summary><span class="n">1</span><b>Provenance</b><span class="sum">{secSummary(1)}</span></summary>
+          <div class="sec-body">
+        <div class="seg">
+          {#each ORIGINS as o}<button class:on={sel.origin === o.id} onclick={() => { sel.origin = o.id; dirty = true; }}><Icon name={o.icon} size={14} /> {o.label}</button>{/each}
+        </div>
+        {#if sel.origin === 'folder'}
+          <div class="row">
+            <input class="grow mono small" bind:value={sel.folder} placeholder="Dossier…" oninput={() => (dirty = true)} />
+            <button onclick={() => (picking = 'dir')}><Icon name="folder" size={14} /> Parcourir</button>
+          </div>
+          <label class="check small"><input type="checkbox" bind:checked={sel.recursive} onchange={() => (dirty = true)} /> Inclure les sous-dossiers
+            <span class="tiny muted">— ex. 2025 / Janvier / 1. Titre.mp3 : les années, puis les mois (même écrits en lettres), puis les numéros sont pris dans l'ordre.</span></label>
+          <label class="check small"><input type="checkbox" bind:checked={sel.folder_links} onchange={() => (dirty = true)} /> Si le dossier n’a rien à diffuser, chercher dans des liens
+            <span class="tiny muted">— le dossier passe toujours en premier ; rien n’est téléchargé tant qu’il a ce qu’il faut.</span></label>
+          {#if sel.folder_links}{@render linksForm()}{/if}
+        {:else if sel.origin === 'urls'}
+          {@render linksForm()}
         {:else}
           <label class="field"><span>Adresse du flux RSS</span><input class="mono small" bind:value={sel.rss_url} oninput={() => (dirty = true)} placeholder="https://…/feed.xml" /></label>
         {/if}
           </div>
         </details>
 
-        {#if sel.origin !== 'folder'}
+        {#if remote}
         <details class="sec" bind:open={openSec[2]}>
           <summary><span class="n">2</span><b>Récupération</b><span class="sum">{secSummary(2)}</span></summary>
           <div class="sec-body">
-          {#if sel.origin === 'urls'}
+          {#if sel.origin !== 'rss'}
           <label class="field"><span>Fichiers gardés par lien : {sel.rss_keep}</span><input type="range" min="1" max="50" bind:value={sel.rss_keep} oninput={() => (dirty = true)} />
             <small>Au-delà, les plus anciens (déjà passés) sont effacés du cache automatiquement, et ne sont pas retéléchargés.</small></label>
 
@@ -399,7 +419,7 @@
         {/if}
 
         <details class="sec" bind:open={openSec[3]}>
-          <summary><span class="n">{sel.origin === 'folder' ? 2 : 3}</span><b>Quel fichier diffuser</b><span class="sum">{secSummary(3)}</span></summary>
+          <summary><span class="n">{remote ? 3 : 2}</span><b>Quel fichier diffuser</b><span class="sum">{secSummary(3)}</span></summary>
           <div class="sec-body">
         <div class="modes">
           {#each MODES as m}
@@ -444,7 +464,7 @@
         </details>
 
         <details class="sec" bind:open={openSec[4]}>
-          <summary><span class="n">{sel.origin === 'folder' ? 3 : 4}</span><b>Répétitions et rangement</b><span class="sum">{secSummary(4)}</span></summary>
+          <summary><span class="n">{remote ? 4 : 3}</span><b>Répétitions et rangement</b><span class="sum">{secSummary(4)}</span></summary>
           <div class="sec-body">
         {#if !['date', 'fixed', 'all', 'newest'].includes(sel.mode)}
           <div class="field"><span>Passer au fichier suivant…</span>
@@ -482,7 +502,7 @@
         </details>
 
         <details class="sec" bind:open={openSec[5]}>
-          <summary><span class="n">{sel.origin === 'folder' ? 4 : 5}</span><b>Si aucun fichier ne correspond</b><span class="sum">{secSummary(5)}</span></summary>
+          <summary><span class="n">{remote ? 5 : 4}</span><b>Si aucun fichier ne correspond</b><span class="sum">{secSummary(5)}</span></summary>
           <div class="sec-body">
         <div class="modes small-modes">
           {#each MISSING as m}
@@ -537,6 +557,11 @@
           <details><summary class="small muted">{preview.files.length} fichier(s) dans le dossier</summary>
             <div class="mono tiny files">{#each preview.files as f, i}<div class="row" style="gap:8px">{#if sel.mode === 'date'}<span style="min-width:78px;color:{preview.dates[i] ? 'var(--ok)' : 'var(--warn)'}">{preview.dates[i] ? fmtDate(preview.dates[i]) : 'sans date'}</span>{/if}<span>{f}</span></div>{/each}</div>
           </details>
+          {#if preview.backup?.length}
+            <details><summary class="small muted">{preview.backup.length} fichier(s) pris dans les liens de secours</summary>
+              <div class="mono tiny files">{#each preview.backup as f}<div>{f}</div>{/each}</div>
+            </details>
+          {/if}
         </div>
       {/if}
     </div>

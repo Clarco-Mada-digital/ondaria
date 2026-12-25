@@ -26,7 +26,7 @@ pub struct Candidate {
     pub reason: String,
 }
 
-fn fold(s: &str) -> String {
+pub fn fold(s: &str) -> String {
     s.chars()
         .flat_map(|c| c.to_lowercase())
         .map(|c| match c {
@@ -75,8 +75,8 @@ struct Rejected {
     ids: Vec<String>,
 }
 
-fn load_rejected(dir: &Path, key: &str) -> Rejected {
-    let r: Rejected = std::fs::read_to_string(dir.join(".ecartees.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+fn load_rejected(file: &Path, key: &str) -> Rejected {
+    let r: Rejected = std::fs::read_to_string(file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     if r.key == key {
         r
     } else {
@@ -183,7 +183,8 @@ pub fn order_for(s: &Source, url: &str) -> &'static str {
 const FULL_LIST_MAX: u32 = 3000;
 
 /// Examine un lien. `test` : on montre tout (y compris ce qui a déjà été refusé).
-pub fn scan(data_dir: &Path, s: &Source, url: &str, dir: &Path, test: bool) -> Result<Vec<Candidate>> {
+/// `backup` : lien de secours (voir `Source::link_first`).
+pub fn scan(data_dir: &Path, s: &Source, url: &str, dir: &Path, test: bool, backup: bool) -> Result<Vec<Candidate>> {
     check_url(url)?;
     let url = normalize_url(url);
     let order = order_for(s, &url);
@@ -228,7 +229,9 @@ pub fn scan(data_dir: &Path, s: &Source, url: &str, dir: &Path, test: bool) -> R
         }
     }
     let key = filter_key(s);
-    let mut rejected = load_rejected(dir, &key);
+    // (un lien de secours a sa propre limite d'âge, donc sa propre liste)
+    let rejected_file = dir.join(if backup { ".ecartees-secours.json" } else { ".ecartees.json" });
+    let mut rejected = load_rejected(&rejected_file, &key);
     let title_only = !matches!(s.link_search_in.as_str(), "title_desc" | "all");
     let mut list: Vec<Candidate> = vec![];
     let mut to_detail: Vec<String> = vec![];
@@ -337,14 +340,14 @@ pub fn scan(data_dir: &Path, s: &Source, url: &str, dir: &Path, test: bool) -> R
     }
     if !test {
         rejected.ids.truncate(2000);
-        let _ = std::fs::write(dir.join(".ecartees.json"), serde_json::to_string(&rejected).unwrap_or_default());
+        let _ = std::fs::write(&rejected_file, serde_json::to_string(&rejected).unwrap_or_default());
     }
     Ok(list)
 }
 
 /// Cherche et télécharge les nouvelles vidéos d'un lien. Retourne le nombre de fichiers ajoutés.
-pub fn fetch(data_dir: &Path, s: &Source, url: &str, dir: &Path) -> Result<usize> {
-    let list = scan(data_dir, s, url, dir, false)?;
+pub fn fetch(data_dir: &Path, s: &Source, url: &str, dir: &Path, backup: bool) -> Result<usize> {
+    let list = scan(data_dir, s, url, dir, false, backup)?;
     let mut new = 0;
     let mut errors = vec![];
     for c in list.iter().filter(|c| c.take) {

@@ -48,6 +48,8 @@ pub fn classify(text: &str) -> (&'static str, &'static str) {
         ("warn", "messages")
     } else if t.starts_with('🔋') {
         ("warn", "antenne")
+    } else if t.starts_with('💾') {
+        (if t.contains("presque plein") { "critical" } else { "warn" }, "journal")
     } else if t.starts_with("⬆️") {
         ("info", "reglages?t=majs")
     } else if t.starts_with("⚠️") {

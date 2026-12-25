@@ -13,6 +13,7 @@
   let playsToday = $state({});
   let repFrom = $state('');
   let repTo = $state(today());
+  let repMonth = $state(today().slice(0, 7));
 
   async function load() {
     camps = await docs.list('campaigns');
@@ -129,6 +130,11 @@
             {#if on('invoicing')}
               <button class="primary" disabled={dirty} title={dirty ? 'Enregistrez d’abord' : ''} onclick={() => act(() => download(`/facture/${sel.id}?from=${repFrom}&to=${repTo}`, 'facture.html'))}><Icon name="file" size={14} /> Facture et attestation</button>
             {/if}
+          </div>
+          <div class="row wrap">
+            <label class="row" style="gap:6px"><span class="muted">Mois</span> <input type="month" bind:value={repMonth} max={today().slice(0, 7)} /></label>
+            <button disabled={dirty || !repMonth} title={dirty ? 'Enregistrez d’abord' : ''} onclick={() => act(() => download(`/rapport-annonceur?annonceur=${encodeURIComponent(sel.advertiser?.trim() || sel.name)}&mois=${repMonth}`, 'rapport.pdf'))}><Icon name="file" size={14} /> Rapport du mois (PDF)</button>
+            <small class="muted">Toutes les campagnes de « {sel.advertiser?.trim() || sel.name} », avec le jour et l’heure de chaque passage.</small>
           </div>
           {#if on('invoicing')}<small class="muted">La facture compte les passages réellement diffusés sur la période (journal de diffusion) et joint l’attestation détaillée. Ouvrez le fichier puis « Imprimer / PDF ». Chaque facture reçoit un numéro qui se suit.</small>{/if}
         {/if}

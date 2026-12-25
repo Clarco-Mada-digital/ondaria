@@ -1,7 +1,8 @@
 //! Tableau de bord (fonction optionnelle) et facturation des annonceurs.
 //!
-//! - Toutes les 5 minutes, le nombre d'auditeurs (flux Internet + écoute
-//!   intégrée) est noté, seulement si le tableau de bord est activé.
+//! - Chaque minute, les serveurs de diffusion disent combien d'auditeurs ils ont ;
+//!   toutes les 5 minutes, le total (avec l'écoute intégrée) est noté, seulement
+//!   si le tableau de bord est activé.
 //! - Les bilans (titres, pubs, recettes, incidents) viennent du journal de diffusion.
 //! - Facture + attestation de diffusion d'une campagne, d'après les passages réels.
 
@@ -55,27 +56,67 @@ impl Default for InvoicingFeature {
 pub fn spawn(app: Arc<App>) {
     std::thread::Builder::new()
         .name("ondaria-statistiques".into())
-        .spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(300));
-            if !app.settings().features.dashboard {
-                continue;
+        .spawn(move || {
+            let mut minute = 0u32;
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+                app.streams.poll_listeners();
+                minute += 1;
+                if !minute.is_multiple_of(5) || !app.settings().features.dashboard {
+                    continue;
+                }
+                let n = app.listen.listeners() as i64 + app.streams.statuses().iter().filter_map(|s| s.listeners).map(|x| x as i64).sum::<i64>();
+                let _ = app.db.with(|c| {
+                    c.execute_batch(SCHEMA)?;
+                    c.execute("INSERT INTO listeners(ts, n) VALUES(?1, ?2)", params![crate::db::now_str(), n])?;
+                    // un an d'historique au plus
+                    c.execute("DELETE FROM listeners WHERE ts < datetime('now', '-400 days')", [])?;
+                    Ok(())
+                });
             }
-            let n = app.listen.listeners() as i64 + app.streams.statuses().iter().filter_map(|s| s.listeners).map(|x| x as i64).sum::<i64>();
-            let _ = app.db.with(|c| {
-                c.execute_batch(SCHEMA)?;
-                c.execute("INSERT INTO listeners(ts, n) VALUES(?1, ?2)", params![crate::db::now_str(), n])?;
-                // un an d'historique au plus
-                c.execute("DELETE FROM listeners WHERE ts < datetime('now', '-400 days')", [])?;
-                Ok(())
-            });
         })
         .ok();
+}
+
+/// Écoute de chaque émission et de chaque horloge : les relevés faits pendant
+/// qu'elle passait. « days » = nombre de jours différents où elle a été relevée.
+fn by_program(c: &rusqlite::Connection, since: &str) -> rusqlite::Result<Vec<Value>> {
+    let mut st = c.prepare(
+        "SELECT p.origin, AVG(l.n), MAX(l.n), COUNT(DISTINCT substr(l.ts,1,10)) d FROM play_log p
+         JOIN listeners l ON l.ts >= p.started_at AND l.ts < p.ended_at
+         WHERE p.started_at >= ?1 AND p.ended_at IS NOT NULL AND (p.origin LIKE 'Émission · %' OR p.origin LIKE 'Horloge · %')
+         GROUP BY p.origin ORDER BY 2 DESC, 3 DESC LIMIT 20",
+    )?;
+    let v = st
+        .query_map([since], |r| {
+            let origin: String = r.get(0)?;
+            let (kind, name) = origin.split_once(" · ").unwrap_or(("", &origin));
+            Ok(json!({ "show": kind == "Émission", "name": name, "avg": r.get::<_, f64>(1)?, "max": r.get::<_, i64>(2)?, "days": r.get::<_, i64>(3)? }))
+        })?
+        .filter_map(|x| x.ok())
+        .collect();
+    Ok(v)
+}
+
+/// Moyenne d'auditeurs par heure de la journée (24 valeurs, `null` = pas de relevé).
+fn by_hour(c: &rusqlite::Connection, since: &str) -> rusqlite::Result<Vec<Option<f64>>> {
+    let mut st = c.prepare("SELECT CAST(strftime('%H', ts) AS INTEGER), AVG(n) FROM listeners WHERE ts >= ?1 GROUP BY 1")?;
+    let mut out = vec![None; 24];
+    for (h, n) in st.query_map([since], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)))?.filter_map(|x| x.ok()) {
+        if let Some(o) = out.get_mut(h as usize) {
+            *o = Some(n);
+        }
+    }
+    Ok(out)
 }
 
 /// Bilan des `days` derniers jours.
 pub fn summary(app: &App, days: u32) -> Result<Value> {
     let since = (chrono::Local::now() - chrono::Duration::days(days as i64)).format("%Y-%m-%d").to_string();
     let campaigns: Vec<Campaign> = app.db.doc_list_typed(K_CAMPAIGNS);
+    // Maintenant : par serveur (null = le serveur ne donne pas son nombre d'auditeurs)
+    let now: Vec<Value> = app.streams.statuses().into_iter().filter(|s| s.state == "connecté").map(|s| json!({ "name": s.name, "n": s.listeners })).collect();
+    let direct = app.listen.listeners();
     app.db.with(|c| {
         c.execute_batch(SCHEMA)?;
         // Auditeurs : moyenne et maximum par heure (ou par jour au-delà de 14 jours)
@@ -102,7 +143,9 @@ pub fn summary(app: &App, days: u32) -> Result<Value> {
         let incident = |pat: &str| -> i64 { c.query_row("SELECT COUNT(*) FROM notices WHERE at >= ?1 AND text LIKE ?2", params![since, pat], |r| r.get(0)).unwrap_or(0) };
         let dead_air = incident("🔇 Blanc%");
         let outages = incident("%Flux%hors ligne%");
-        Ok(json!({ "days": days, "listeners": listeners, "by_kind": by_kind, "top": top, "artists": artists, "ads": ads, "dead_air": dead_air, "outages": outages }))
+        let programs = by_program(c, &since)?;
+        let hours = by_hour(c, &since)?;
+        Ok(json!({ "programs": programs, "hours": hours, "now": now, "direct": direct, "days": days, "listeners": listeners, "by_kind": by_kind, "top": top, "artists": artists, "ads": ads, "dead_air": dead_air, "outages": outages }))
     })
 }
 
@@ -110,7 +153,7 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-fn money(v: f64, cur: &str) -> String {
+pub fn money(v: f64, cur: &str) -> String {
     let n = v.round() as i64;
     let s = n.abs().to_string();
     let mut out = String::new();
@@ -197,7 +240,7 @@ table{{width:100%;border-collapse:collapse;margin:14px 0}}th,td{{border-bottom:1
     Ok((number, html))
 }
 
-fn fr(d: &str) -> String {
+pub fn fr(d: &str) -> String {
     let p: Vec<&str> = d.split('-').collect();
     if p.len() == 3 { format!("{}/{}/{}", p[2], p[1], p[0]) } else { d.to_string() }
 }
@@ -205,6 +248,29 @@ fn fr(d: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ecoute_par_emission() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        c.execute_batch(
+            "CREATE TABLE play_log(id INTEGER PRIMARY KEY, started_at TEXT, ended_at TEXT, origin TEXT);
+             INSERT INTO play_log(started_at,ended_at,origin) VALUES
+               ('2026-12-20T18:00:00','2026-12-20T19:00:00','Émission · Le débat'),
+               ('2026-12-21T18:00:00','2026-12-21T19:00:00','Émission · Le débat'),
+               ('2026-12-21T19:00:00','2026-12-21T19:04:00','Horloge · Soirée'),
+               ('2026-12-21T20:00:00',NULL,'Émission · Coupée'),
+               ('2026-12-21T19:10:00','2026-12-21T19:20:00','Manuel');
+             INSERT INTO listeners VALUES ('2026-12-20T18:10:00',10),('2026-12-20T18:40:00',20),('2026-12-21T18:10:00',30),
+               ('2026-12-21T19:00:00',4),('2026-12-21T19:15:00',50),('2026-12-21T20:05:00',99);",
+        )
+        .unwrap();
+        let p = by_program(&c, "2026-12-01").unwrap();
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert_eq!((p[0]["name"].as_str(), p[0]["avg"].as_f64(), p[0]["max"].as_i64(), p[0]["days"].as_i64()), (Some("Le débat"), Some(20.0), Some(30), Some(2)));
+        assert_eq!((p[1]["name"].as_str(), p[1]["show"].as_bool(), p[1]["avg"].as_f64()), (Some("Soirée"), Some(false), Some(4.0)));
+        let h = by_hour(&c, "2026-12-01").unwrap();
+        assert_eq!((h[18], h[3]), (Some(20.0), None));
+    }
     #[test]
     fn montants() {
         assert_eq!(money(1234567.0, "Ar"), "1\u{202f}234\u{202f}567 Ar");

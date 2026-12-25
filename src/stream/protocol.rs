@@ -243,9 +243,62 @@ pub fn send_metadata(cfg: &StreamOutput, text: &str) -> Result<()> {
     }
 }
 
+/// Nombre d'auditeurs annoncé par le serveur (page d'état publique).
+/// `None` : le serveur répond, mais ne donne pas ce nombre.
+pub fn listeners(cfg: &StreamOutput) -> Result<Option<u32>> {
+    let base = format!("http://{}:{}", host(cfg), cfg.port);
+    let fetch = |path: String| -> Result<String> {
+        // (certains serveurs Shoutcast ne répondent qu'à un « navigateur »)
+        let r = ureq::get(&format!("{base}{path}")).set("User-Agent", "Mozilla/5.0").timeout(Duration::from_secs(8)).call()?;
+        let mut t = Vec::new();
+        r.into_reader().take(1 << 20).read_to_end(&mut t)?;
+        Ok(String::from_utf8_lossy(&t).into_owned())
+    };
+    Ok(match cfg.protocol {
+        Protocol::Icecast2 | Protocol::IcecastLegacy | Protocol::Icecast1 => icecast_listeners(&fetch("/status-json.xsl".into())?, &mount(cfg)),
+        Protocol::Shoutcast2 => {
+            let v: serde_json::Value = serde_json::from_str(&fetch(format!("/stats?sid={}&json=1", cfg.stream_id.max(1)))?)?;
+            v["currentlisteners"].as_u64().map(|n| n as u32)
+        }
+        Protocol::Shoutcast1 => shoutcast1_listeners(&fetch("/7.html".into())?),
+    })
+}
+
+/// « source » est un objet s'il n'y a qu'un flux sur le serveur, sinon une liste.
+fn icecast_listeners(json: &str, mount: &str) -> Option<u32> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let src = &v["icestats"]["source"];
+    let one = std::slice::from_ref(src);
+    let list = src.as_array().map(|a| a.as_slice()).unwrap_or(one);
+    let path = |u: &str| u.split_once("://").map(|(_, r)| r).unwrap_or(u).find('/').map(|i| u.split_once("://").map(|(_, r)| r).unwrap_or(u)[i..].to_string());
+    list.iter().find(|s| s["listenurl"].as_str().and_then(path).as_deref() == Some(mount)).and_then(|s| s["listeners"].as_u64()).map(|n| n as u32)
+}
+
+/// « <body>5,1,10,100,5,128,Titre</body> » : le premier nombre.
+fn shoutcast1_listeners(html: &str) -> Option<u32> {
+    let l = html.to_lowercase();
+    let body = l.split_once("<body>").map(|(_, r)| r).unwrap_or(&l);
+    body.split(',').next()?.trim().parse().ok()
+}
+
 /// Test de connexion rapide (pour le bouton « Tester »).
 pub fn test(cfg: &StreamOutput, info: &StationInfo) -> Result<String> {
     let s = connect(cfg, info)?;
     drop(s);
     Ok("Connexion acceptée par le serveur ✔".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn auditeurs() {
+        let one = r#"{"icestats":{"source":{"listenurl":"http://radio.example:8000/live","listeners":7}}}"#;
+        assert_eq!(icecast_listeners(one, "/live"), Some(7));
+        assert_eq!(icecast_listeners(one, "/autre"), None);
+        let two = r#"{"icestats":{"source":[{"listenurl":"http://h:8000/a","listeners":1},{"listenurl":"http://h:8000/live","listeners":12}]}}"#;
+        assert_eq!(icecast_listeners(two, "/live"), Some(12));
+        assert_eq!(icecast_listeners(r#"{"icestats":{}}"#, "/live"), None);
+        assert_eq!(shoutcast1_listeners("<HTML><head></head><body>5,1,10,100,5,128,Titre</body></html>"), Some(5));
+    }
 }

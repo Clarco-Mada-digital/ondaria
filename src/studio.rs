@@ -106,8 +106,17 @@ pub fn date_fr(d: NaiveDate) -> String {
 }
 
 /// {date}, {jour}, {demain}, {mois}, {annee}
-pub fn expand_dates(t: &str, d: NaiveDate) -> String {
+pub fn expand_dates(t: &str, voice: &str, d: NaiveDate) -> String {
     let tomorrow = d.succ_opt().unwrap_or(d);
+    if crate::voices::is_malagasy(voice) {
+        use crate::malagasy as mg;
+        return t
+            .replace("{date}", &mg::date(d))
+            .replace("{jour}", mg::day_name(d))
+            .replace("{demain}", mg::day_name(tomorrow))
+            .replace("{mois}", mg::month_name(d))
+            .replace("{annee}", &d.year().to_string());
+    }
     t.replace("{date}", &date_fr(d))
         .replace("{jour}", JOURS[d.weekday().num_days_from_monday() as usize])
         .replace("{demain}", JOURS[tomorrow.weekday().num_days_from_monday() as usize])
@@ -116,15 +125,15 @@ pub fn expand_dates(t: &str, d: NaiveDate) -> String {
 }
 
 /// Toutes les variables : station, slogan, site, heure, dates.
-pub fn expand(app: &App, t: &str) -> String {
+pub fn expand(app: &App, t: &str, voice: &str) -> String {
     use chrono::Timelike;
     let s = app.settings();
     let now = chrono::Local::now();
-    let t = expand_dates(t, now.date_naive());
+    let t = expand_dates(t, voice, now.date_naive());
     t.replace("{station}", &s.station_name)
         .replace("{slogan}", &s.station_slogan)
         .replace("{site}", &s.station_url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').replace('/', " "))
-        .replace("{heure}", &crate::voice::heure_fr(now.hour() as u8, now.minute() as u8))
+        .replace("{heure}", &crate::voice::heure(voice, now.hour() as u8, now.minute() as u8))
 }
 
 pub fn uses_date(t: &str) -> bool {
@@ -309,7 +318,7 @@ pub fn studio_dir(app: &App) -> PathBuf {
 /// Fabrique (ou refait) une création : fichier WAV ajouté à la bibliothèque.
 pub fn render(app: &App, c: &Creation) -> Result<Creation> {
     anyhow::ensure!(!c.text.trim().is_empty() || !c.mix.bed.is_empty() || !c.mix.fx_start.is_empty(), "rien à fabriquer : écrivez un texte ou choisissez un fond");
-    let spoken = expand(app, &c.text);
+    let spoken = expand(app, &c.text, &c.voice.voice);
     let voice = synth_text(app, &spoken, &c.voice, &c.id)?;
     let out = produce(&voice, &c.mix)?;
     let path = studio_dir(app).join(format!("{}-{}.wav", slug(&c.name), c.id));
@@ -374,7 +383,7 @@ pub fn express(app: &App, text: &str, v: &VoiceOpts, m: &MixOpts) -> Result<Path
             delete_file(app, &p);
         }
     }
-    let spoken = expand(app, text);
+    let spoken = expand(app, text, &v.voice);
     let voice = synth_text(app, &spoken, v, "express")?;
     let out = produce(&voice, m)?;
     let p = dir.join(format!("express-{}.wav", chrono::Local::now().format("%Y%m%d-%H%M%S")));
@@ -413,9 +422,13 @@ pub fn preview(app: &App, what: &str, variation: u32, text: &str, v: &VoiceOpts)
     } else if let Some(fx) = what.strip_prefix("fx:") {
         (format!("effet-{}.wav", slug(fx)), synth::effect(fx))
     } else {
-        let t = if text.trim().is_empty() { "Bonjour, vous écoutez {station}. Bonne écoute !" } else { text };
+        let t = match text.trim() {
+            "" if crate::voices::is_malagasy(&v.voice) => "Miarahaba anao, mihaino ny {station} ianao.",
+            "" => "Bonjour, vous écoutez {station}. Bonne écoute !",
+            _ => text,
+        };
         let key = format!("voix-{}-{}-{}.wav", slug(&v.voice), v.speaker.unwrap_or(0), crate::rules::rand_u64() % 100000);
-        let x = synth_text(app, &expand(app, t), v, "apercu")?;
+        let x = synth_text(app, &expand(app, t, &v.voice), v, "apercu")?;
         (key, x)
     };
     let p = dir.join(name);
@@ -580,7 +593,7 @@ mod tests {
     fn dates() {
         let d = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
         assert_eq!(date_fr(d), "mardi 1er décembre 2026");
-        assert_eq!(expand_dates("{jour}, demain {demain}", d), "mardi, demain mercredi");
+        assert_eq!(expand_dates("{jour}, demain {demain}", "", d), "mardi, demain mercredi");
     }
     #[test]
     fn fichier_refait_plus_long_joue_en_entier() {

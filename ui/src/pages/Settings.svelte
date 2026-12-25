@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { get, put, post, act, download, session, toast, docs } from '../lib/api.svelte.js';
+  import { LANGS, lang, setLang } from '../lib/i18n.js';
   import { appearance, applyAppearance, THEMES, FONTS, DEFAULT_APPEARANCE } from '../lib/theme.svelte.js';
   import Icon from '../components/Icon.svelte';
   import FilePicker from '../components/FilePicker.svelte';
@@ -143,6 +144,10 @@
 
   {#if tab === 'apparence'}
     <div class="col">
+      <div class="panel row wrap">
+        <span class="grow" style="min-width:220px"><b>Langue de l’interface</b><br /><small class="muted">Propre à cet appareil. En malgache, les textes pas encore traduits restent en français.</small></span>
+        <div class="seg" data-brut>{#each LANGS as [id, l]}<button class:on={lang() === id} onclick={() => lang() !== id && setLang(id)}>{l}</button>{/each}</div>
+      </div>
       <div class="label">Thème</div>
       <div class="themes">
         {#each Object.entries(THEMES) as [id, t]}

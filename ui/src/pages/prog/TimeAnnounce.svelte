@@ -120,7 +120,7 @@
         <h3 style="margin:0"><Icon name="wave" size={16} /> Voix de synthèse (par défaut)</h3>
         <label class="check"><input type="checkbox" bind:checked={t.use_voice} onchange={mark} /> Utiliser la voix quand vous n'avez pas fourni de fichier</label>
         <label class="field"><span>Texte</span><input bind:value={t.voice_text} oninput={mark} />
-          <small><b>{'{station}'}</b> = nom de la radio · <b>{'{heure}'}</b> = « 14 heures 30 », « midi », « minuit et quart » · <b>{'{h}'}</b> et <b>{'{m}'}</b> = chiffres seuls · <b>{'{date}'}</b>, <b>{'{jour}'}</b> = date du jour (annonces refaites chaque nuit)</small></label>
+          <small><b>{'{station}'}</b> = nom de la radio · <b>{'{heure}'}</b> = « 14 heures 30 », « midi », « minuit et quart » (en malgache avec une voix malgache) · <b>{'{h}'}</b> et <b>{'{m}'}</b> = chiffres seuls · <b>{'{date}'}</b>, <b>{'{jour}'}</b> = date du jour (annonces refaites chaque nuit)</small></label>
         <div class="grid2">
           <VoicePicker bind:v={t} {voices} defaultVoice={studio?.default_voice} onchange={mark} />
           <label class="field"><span>Vitesse : {Math.round((t.speed || 1) * 100)} %</span><input type="range" min="0.6" max="1.6" step="0.05" bind:value={t.speed} oninput={mark} /></label>
@@ -144,7 +144,7 @@
           <button class="primary" onclick={generate} disabled={!canEdit}><Icon name="refresh" size={15} /> Générer les annonces</button>
           <span class="small muted grow">{info?.etat || 'Pas encore générées'}</span>
         </div>
-        <small class="muted">Voix libres Piper, hors ligne, intégrées à Ondaria (rien à installer). À regénérer si vous changez le texte, la voix, les horaires ou le nom de la radio. La première fois, une connexion Internet est nécessaire pour télécharger la voix.</small>
+        <small class="muted">Voix hors ligne, intégrées à Ondaria (rien à installer). À regénérer si vous changez le texte, la voix, les horaires ou le nom de la radio. La première fois, une connexion Internet est nécessaire pour télécharger la voix.</small>
       </div>
 
       <div class="panel col">

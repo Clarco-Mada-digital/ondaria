@@ -19,6 +19,10 @@
   const peak = $derived((d?.listeners || []).reduce((a, x) => Math.max(a, x.max), 0));
   const fmt = (n) => Math.round(n).toLocaleString('fr-FR');
 
+  const hours = $derived(d?.hours || []);
+  const hourTop = $derived(Math.max(1, ...hours.map((h) => h || 0)));
+  const one = (n) => n.toLocaleString('fr-FR', { maximumFractionDigits: 1 });
+
   // Courbe des auditeurs (SVG)
   const W = 760, H = 180, P = 28;
   const chart = $derived.by(() => {
@@ -51,6 +55,12 @@
 
     <div class="panel">
       <h3 style="margin:0 0 8px"><Icon name="stream" size={16} /> Auditeurs Internet</h3>
+      <div class="row wrap small" style="margin-bottom:8px">
+        <span class="muted">En ce moment :</span>
+        {#each d.now || [] as s}<span class="chip"><span data-brut>{s.name}</span> : <b class="num">{s.n ?? '?'}</b></span>{/each}
+        <span class="chip">Écoute intégrée : <b class="num">{d.direct || 0}</b></span>
+        {#if (d.now || []).some((s) => s.n == null)}<span class="tiny muted">? = ce serveur ne donne pas son nombre d’auditeurs</span>{/if}
+      </div>
       {#if chart}
         <svg viewBox="0 0 {W} {H}" class="chart" role="img" aria-label="Auditeurs dans le temps">
           <line x1={P} y1={H - P} x2={W - P} y2={H - P} class="axis" />
@@ -65,6 +75,27 @@
       {:else}
         <div class="small muted">Les relevés commencent à l’activation du tableau de bord (un toutes les 5 minutes) : revenez un peu plus tard.</div>
       {/if}
+    </div>
+
+    <div class="grid2" style="margin-top:var(--gap)">
+      <div class="panel">
+        <h3 style="margin:0 0 8px">Écoute par émission</h3>
+        {#each d.programs || [] as p}
+          <div class="bar"><span class="grow ellipsis"><b>{p.name}</b></span><span class="tiny muted">{p.show ? 'émission' : 'horloge'}</span><span class="num" title={`${p.days} jour(s) relevé(s)`}>{one(p.avg)} <small class="muted">max {p.max}</small></span>
+            <div class="fill" style="width:{d.programs[0].avg ? (p.avg / d.programs[0].avg) * 100 : 0}%"></div></div>
+        {:else}<div class="small muted">Rien sur la période.</div>{/each}
+        <div class="tiny muted" style="margin-top:6px">Auditeurs en moyenne pendant que l’émission ou l’horloge passait.</div>
+      </div>
+      <div class="panel">
+        <h3 style="margin:0 0 8px">Écoute par heure de la journée</h3>
+        {#if hours.some((h) => h != null)}
+          <div class="hours" role="img" aria-label="Auditeurs en moyenne pour chaque heure">
+            {#each hours as h, i}<div class="hcol" title={h == null ? `${i} h : pas de relevé` : `${i} h : ${one(h)} auditeur(s) en moyenne`}><div class="hbar" class:peak={h && h === hourTop} style="height:{h == null ? 0 : Math.max(2, (h / hourTop) * 100)}%"></div></div>{/each}
+          </div>
+          <div class="hlabels tiny muted">{#each [0, 6, 12, 18] as h}<span>{h} h</span>{/each}</div>
+          <div class="tiny muted">{#if hours.includes(hourTop)}Meilleure heure : {hours.indexOf(hourTop)} h ({one(hourTop)} en moyenne).{/if}</div>
+        {:else}<div class="small muted">Rien sur la période.</div>{/if}
+      </div>
     </div>
 
     <div class="grid2" style="margin-top:var(--gap)">
@@ -117,4 +148,9 @@
   .bar .fill { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(var(--accent-rgb), .1); border-radius: 4px; z-index: -1; }
   .bar { isolation: isolate; }
   .r { text-align: right; }
+  .hours { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; height: 130px; border-bottom: 1px solid var(--line); }
+  .hcol { display: flex; align-items: flex-end; height: 100%; }
+  .hbar { width: 100%; background: rgba(var(--accent-rgb), .45); border-radius: 3px 3px 0 0; }
+  .hbar.peak { background: var(--accent); }
+  .hlabels { display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 3px; }
 </style>

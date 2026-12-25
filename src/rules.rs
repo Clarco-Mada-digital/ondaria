@@ -298,8 +298,60 @@ fn strip_ext(name: &str) -> String {
 pub fn source_dir(data_dir: &Path, s: &Source) -> PathBuf {
     match s.origin {
         SourceOrigin::Folder => PathBuf::from(&s.folder),
-        _ => data_dir.join("cache").join(format!("source-{}", s.id)),
+        _ => cache_dir(data_dir, s),
     }
+}
+
+/// Où vont les fichiers téléchargés par cette source.
+pub fn cache_dir(data_dir: &Path, s: &Source) -> PathBuf {
+    data_dir.join("cache").join(format!("source-{}", s.id))
+}
+
+/// La même source vue comme une source par liens : sa mémoire (épisodes,
+/// tirages) est séparée de celle du dossier.
+fn links_only(s: &Source) -> Source {
+    Source { id: format!("{}~liens", s.id), missing: MissingPolicy::Skip, recursive: false, fixed_file: String::new(), ..s.clone() }
+}
+
+/// Dossier d'abord ; s'il n'a rien pour ce jour, les fichiers pris dans les liens.
+fn or_links(data_dir: &Path, s: &Source, main: Resolution, pick: impl FnOnce(&Source, &Path) -> Resolution) -> Resolution {
+    if main.ok || !s.folder_backup() {
+        return main;
+    }
+    let r = pick(&links_only(s), &cache_dir(data_dir, s));
+    if r.ok { Resolution { reason: format!("rien dans le dossier → pris dans les liens : {}", r.reason), ..r } } else { main }
+}
+
+/// De quel lien vient chaque fichier du cache : nom du fichier → lien.
+pub type LinkOrigins = HashMap<String, String>;
+
+pub fn link_origins(dir: &Path) -> LinkOrigins {
+    std::fs::read_to_string(dir.join(".liens.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+pub fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+/// Liens par ordre de priorité : ne garde que les fichiers du premier lien qui en a.
+fn first_link_only(s: &Source, dir: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
+    if !s.ordered_links() || files.len() < 2 {
+        return files;
+    }
+    let from = link_origins(dir);
+    let rank = |p: &PathBuf| from.get(&file_name(p)).and_then(|u| s.urls.iter().position(|x| x.trim() == u)).unwrap_or(usize::MAX);
+    let best = files.iter().map(rank).min().unwrap_or(usize::MAX);
+    files.into_iter().filter(|p| rank(p) == best).collect()
+}
+
+#[cfg(test)]
+pub fn resolve_in(st: &dyn Store, dir: &Path, s: &Source, date: NaiveDate) -> Resolution {
+    resolve_dir(st, dir, s, date, false)
+}
+
+/// Le dossier seul a-t-il de quoi diffuser ce jour-là ?
+pub fn folder_has(st: &dyn Store, s: &Source, date: NaiveDate) -> bool {
+    resolve_dir(st, Path::new(&s.folder), s, date, false).ok
 }
 
 pub fn list_files(dir: &Path, recursive: bool) -> Vec<PathBuf> {
@@ -439,7 +491,8 @@ pub fn resolve(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, com
 /// dernier épisode au lieu d'avancer (voir `rerun`).
 pub fn resolve_for(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, commit: bool, rerun_days: u32) -> Resolution {
     let mut r = if rerun_days > 0 {
-        rerun(st, data_dir, s, date, rerun_days)
+        let main = rerun(st, &source_dir(data_dir, s), s, date, rerun_days);
+        or_links(data_dir, s, main, |s, dir| rerun(st, dir, s, date, rerun_days))
     } else {
         let r = resolve_hold(st, data_dir, s, date, commit);
         // Mémorisé pour une éventuelle rediffusion
@@ -468,17 +521,16 @@ struct Aired {
 /// - Par date : le fichier le plus récent daté entre J-`days` et J (décalage compris).
 ///   Ex. émission du lundi rediffusée le jeudi : le jeudi, on prend le fichier du lundi.
 /// - Autres modes : le(s) fichier(s) de la dernière diffusion (même épisode).
-fn rerun(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, days: u32) -> Resolution {
-    let dir = source_dir(data_dir, s);
-    let files = if dir.is_dir() { list_files(&dir, s.recursive) } else { vec![] };
+fn rerun(st: &dyn Store, dir: &Path, s: &Source, date: NaiveDate, days: u32) -> Resolution {
+    let files = if dir.is_dir() { list_files(dir, s.recursive) } else { vec![] };
     if s.mode == PickMode::Date {
         let target = date + chrono::Duration::days(s.date_offset as i64);
         let oldest = target - chrono::Duration::days(days as i64);
         let fmts = fmts_of(&s.date_patterns);
-        let mut found: Vec<(NaiveDate, PathBuf)> = sorted_files(&PickMode::Sequence, &dir, &files)
+        let mut found: Vec<(NaiveDate, PathBuf)> = sorted_files(&PickMode::Sequence, dir, &files)
             .into_iter()
             .filter_map(|(_, p)| {
-                let d = dates_with(&strip_ext(&rel_of(&dir, &p)), &fmts).into_iter().filter(|d| *d >= oldest && *d <= target).max()?;
+                let d = dates_with(&strip_ext(&rel_of(dir, &p)), &fmts).into_iter().filter(|d| *d >= oldest && *d <= target).max()?;
                 Some((d, p))
             })
             .collect();
@@ -487,7 +539,8 @@ fn rerun(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, days: u32
         };
         found.retain(|(d, _)| *d == best);
         let n = s.count.max(1) as usize;
-        return ok(found.into_iter().take(n).map(|(_, p)| p).collect(), format!("rediffusion du fichier daté du {}", best.format("%d/%m/%Y")));
+        let found = first_link_only(s, dir, found.into_iter().map(|(_, p)| p).collect());
+        return ok(found.into_iter().take(n).collect(), format!("rediffusion du fichier daté du {}", best.format("%d/%m/%Y")));
     }
     let aired: Option<Aired> = st.get(&format!("source:{}:aired", s.id)).and_then(|v| serde_json::from_str(&v).ok());
     match aired {
@@ -590,11 +643,15 @@ fn ordered(st: &dyn Store, s: &Source, dir: &Path, files: &[PathBuf], count: usi
 }
 
 fn resolve_inner(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, commit: bool) -> Resolution {
-    let dir = source_dir(data_dir, s);
+    let main = resolve_dir(st, &source_dir(data_dir, s), s, date, commit);
+    or_links(data_dir, s, main, |s, dir| resolve_dir(st, dir, s, date, commit))
+}
+
+fn resolve_dir(st: &dyn Store, dir: &Path, s: &Source, date: NaiveDate, commit: bool) -> Resolution {
     if !dir.is_dir() {
         return fallback(s, &[], format!("dossier introuvable : {}", dir.display()));
     }
-    let files = list_files(&dir, s.recursive);
+    let files = list_files(dir, s.recursive);
     if files.is_empty() {
         return fallback(s, &files, "le dossier est vide".into());
     }
@@ -604,26 +661,27 @@ fn resolve_inner(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, c
         PickMode::Date => {
             let target = date + chrono::Duration::days(s.date_offset as i64);
             let fmts = fmts_of(&s.date_patterns);
-            let found: Vec<PathBuf> = sorted_files(&PickMode::Sequence, &dir, &files)
+            let found: Vec<PathBuf> = sorted_files(&PickMode::Sequence, dir, &files)
                 .into_iter()
-                .filter(|(_, p)| dates_with(&strip_ext(&rel_of(&dir, p)), &fmts).contains(&target))
+                .filter(|(_, p)| dates_with(&strip_ext(&rel_of(dir, p)), &fmts).contains(&target))
                 .map(|(_, p)| p)
                 .collect();
             if found.is_empty() {
                 return fallback(s, &files, format!("aucun fichier daté du {}", target.format("%d/%m/%Y")));
             }
+            let found = first_link_only(s, dir, found);
             ok(found.into_iter().take(count).collect(), format!("fichier daté du {}", target.format("%d/%m/%Y")))
         }
-        PickMode::Sequence | PickMode::Alphabetical | PickMode::Oldest => ordered(st, s, &dir, &files, count, commit),
+        PickMode::Sequence | PickMode::Alphabetical | PickMode::Oldest => ordered(st, s, dir, &files, count, commit),
         PickMode::All => {
-            let sorted: Vec<PathBuf> = sorted_files(&PickMode::Sequence, &dir, &files).into_iter().map(|(_, p)| p).collect();
+            let sorted: Vec<PathBuf> = sorted_files(&PickMode::Sequence, dir, &files).into_iter().map(|(_, p)| p).collect();
             let n = sorted.len();
             ok(sorted, format!("tout le dossier : {n} fichier(s) dans l'ordre"))
         }
         PickMode::Random if s.random_no_repeat => {
             let key = format!("source:{}:played", s.id);
             let mut played: Vec<String> = st.get(&key).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-            let rel = |p: &PathBuf| rel_of(&dir, p);
+            let rel = |p: &PathBuf| rel_of(dir, p);
             let mut chosen: Vec<PathBuf> = vec![];
             for _ in 0..count.min(files.len()) {
                 let mut pool: Vec<&PathBuf> = files.iter().filter(|p| !played.contains(&rel(p)) && !chosen.contains(*p)).collect();
@@ -650,9 +708,9 @@ fn resolve_inner(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, c
             let f = if !s.fixed_file.is_empty() && Path::new(&s.fixed_file).exists() {
                 PathBuf::from(&s.fixed_file)
             } else {
-                sorted_files(&PickMode::Sequence, &dir, &files).swap_remove(0).1
+                sorted_files(&PickMode::Sequence, dir, &files).swap_remove(0).1
             };
-            let label = rel_of(&dir, &f);
+            let label = rel_of(dir, &f);
             ok(vec![f], format!("toujours le même : {label}"))
         }
         PickMode::Random => {
@@ -660,12 +718,12 @@ fn resolve_inner(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, c
             let last = st.get(&lkey);
             let mut chosen = vec![];
             for _ in 0..count.min(files.len()) {
-                let pool: Vec<&PathBuf> = files.iter().filter(|p| Some(rel_of(&dir, p)) != last || files.len() == 1).collect();
+                let pool: Vec<&PathBuf> = files.iter().filter(|p| Some(rel_of(dir, p)) != last || files.len() == 1).collect();
                 chosen.push(pool[dice.pick(pool.len())].clone());
             }
             if commit {
                 if let Some(l) = chosen.last() {
-                    st.set(&lkey, &rel_of(&dir, l));
+                    st.set(&lkey, &rel_of(dir, l));
                 }
             }
             ok(chosen, "hasard total (répétitions possibles)".into())
@@ -673,6 +731,14 @@ fn resolve_inner(st: &dyn Store, data_dir: &Path, s: &Source, date: NaiveDate, c
         PickMode::Newest => {
             let mut sorted = files.clone();
             sorted.sort_by_key(|p| std::cmp::Reverse(mtime(p)));
+            if s.ordered_links() {
+                // parmi les fichiers du dernier jour, ceux du lien prioritaire
+                let days: Vec<Option<NaiveDate>> = sorted.iter().map(|p| detect_dates(&file_name(p), &[]).into_iter().next()).collect();
+                if let Some(last) = days.iter().max().copied().flatten() {
+                    let latest = sorted.iter().zip(&days).filter(|(_, d)| **d == Some(last)).map(|(p, _)| p.clone()).collect();
+                    sorted = first_link_only(s, dir, latest);
+                }
+            }
             ok(sorted.into_iter().take(count).collect(), "le plus récent".into())
         }
     }
@@ -712,6 +778,28 @@ mod tests {
     }
     fn det(name: &str, pats: &[&str]) -> Vec<NaiveDate> {
         detect_dates(name, &pats.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn dossier_puis_liens() {
+        let base = std::env::temp_dir().join(format!("ondaria-secours-{}", rand_u64()));
+        let (folder, day) = (base.join("local"), d(2026, 12, 25));
+        let s = Source { id: "s1".into(), folder: folder.to_string_lossy().into(), folder_links: true, urls: vec!["https://x.org/@a".into()], ..Default::default() };
+        let cache = cache_dir(&base, &s);
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(cache.join("2026-12-25 - lien.mp3"), "x").unwrap();
+        let db = crate::db::Db::open(&base.join("t.db")).unwrap();
+        let sim = Sim::new(&db);
+        let name = |s: &Source| resolve(&sim, &base, s, day, false).files.first().map(|f| file_name(Path::new(f)));
+        assert!(!folder_has(&sim, &s, day));
+        assert_eq!(name(&s).as_deref(), Some("2026-12-25 - lien.mp3"));
+        assert_eq!(name(&Source { folder_links: false, ..s.clone() }), None);
+        // le dossier passe toujours avant
+        std::fs::write(folder.join("2026-12-25 - local.mp3"), "x").unwrap();
+        assert!(folder_has(&sim, &s, day));
+        assert_eq!(name(&s).as_deref(), Some("2026-12-25 - local.mp3"));
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

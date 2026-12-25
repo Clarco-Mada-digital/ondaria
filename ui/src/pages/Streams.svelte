@@ -96,6 +96,7 @@
           <div class="tiny muted ellipsis" title={st.message}>{st.message}</div>
           <div class="row tiny muted">
             {#if st.state === 'connecté'}<span>depuis {since(st.since)}</span>{/if}
+            {#if st.listeners != null}<span><b class="num">{st.listeners}</b> auditeur(s)</span>{/if}
             <span>{fmtBytes(st.bytes_sent)} envoyés</span>
             {#if st.reconnects}<span>{st.reconnects} reconnexion(s)</span>{/if}
           </div>

@@ -1,4 +1,4 @@
-//! Voix de synthèse (Piper, hors ligne) et annonce de l'heure.
+//! Voix de synthèse (hors ligne : Piper, et les autres dans voices.rs) et annonce de l'heure.
 //!
 //! Pour chaque horaire, le fichier diffusé est choisi dans cet ordre :
 //!   1. le fichier attribué à cet horaire précis ;
@@ -28,11 +28,23 @@ pub fn heure_fr(h: u8, m: u8) -> String {
     }
 }
 
-pub fn render_text(tpl: &str, station: &str, h: u8, m: u8) -> String {
-    let tpl = if tpl.trim().is_empty() { "{station}, il est {heure}." } else { tpl };
-    let tpl = crate::studio::expand_dates(tpl, chrono::Local::now().date_naive());
+/// L'heure dans la langue de la voix (malgache, sinon français).
+pub fn heure(voice: &str, h: u8, m: u8) -> String {
+    if crate::voices::is_malagasy(voice) { crate::malagasy::heure(h, m) } else { heure_fr(h, m) }
+}
+
+const DEFAULT_TEXT: &str = "{station}, il est {heure}.";
+
+pub fn render_text(tpl: &str, voice: &str, station: &str, h: u8, m: u8) -> String {
+    let tpl = match tpl.trim() {
+        // texte jamais changé et voix malgache : la phrase aussi est en malgache
+        "" | DEFAULT_TEXT if crate::voices::is_malagasy(voice) => "{station}, {heure} izao.",
+        "" => DEFAULT_TEXT,
+        t => t,
+    };
+    let tpl = crate::studio::expand_dates(tpl, voice, chrono::Local::now().date_naive());
     tpl.replace("{station}", station)
-        .replace("{heure}", &heure_fr(h, m))
+        .replace("{heure}", &heure(voice, h, m))
         .replace("{h}", &h.to_string())
         .replace("{m}", &format!("{m:02}"))
 }
@@ -94,7 +106,7 @@ pub struct SlotInfo {
 
 pub fn resolve_slot(app: &App, t: &TimeAnnounce, station: &str, h: u8, m: u8) -> SlotInfo {
     let key = format!("{h:02}:{m:02}");
-    let text = render_text(&t.voice_text, station, h, m);
+    let text = render_text(&t.voice_text, &t.voice, station, h, m);
     if let Some(p) = t.custom.get(&key).filter(|p| Path::new(p).exists()) {
         return SlotInfo { time: key, file: Some(p.clone()), origin: "personnalisé".into(), text };
     }
@@ -121,7 +133,7 @@ pub fn resolve_slot(app: &App, t: &TimeAnnounce, station: &str, h: u8, m: u8) ->
 #[derive(Serialize, serde::Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct VoiceOpts {
-    /// Clé de la voix Piper (vide = voix française par défaut).
+    /// Clé de la voix, Piper ou autre (vide = voix française par défaut).
     pub voice: String,
     /// Locuteur, pour les voix à plusieurs personnes.
     pub speaker: Option<u32>,
@@ -154,6 +166,9 @@ pub fn synthesize(data_dir: &Path, jobs: &[(PathBuf, String)], opts: &VoiceOpts,
         return Ok(());
     }
     let voice_key = if opts.voice.trim().is_empty() { crate::tools::DEFAULT_VOICE } else { opts.voice.trim() };
+    if crate::voices::handles(voice_key) {
+        return crate::voices::synthesize(data_dir, voice_key, jobs, opts, status);
+    }
     if !crate::tools::voice_installed(data_dir, voice_key) {
         status(&format!("téléchargement de la voix {voice_key}…"));
     }
@@ -278,7 +293,7 @@ pub fn generate_all(app: &App) -> Result<usize> {
     }
     let jobs: Vec<(PathBuf, String)> = slots(&t)
         .into_iter()
-        .map(|(h, m)| (generated_file(app, h, m), render_text(&t.voice_text, &s.station_name, h, m)))
+        .map(|(h, m)| (generated_file(app, h, m), render_text(&t.voice_text, &t.voice, &s.station_name, h, m)))
         .collect();
     let db = app.db.clone();
     let st = move |msg: &str| db.kv_set("annonces.etat", msg);
@@ -312,6 +327,7 @@ mod tests {
         assert_eq!(heure_fr(14, 30), "14 heures 30");
         assert_eq!(heure_fr(12, 0), "midi");
         assert_eq!(heure_fr(0, 15), "minuit et quart");
-        assert_eq!(render_text("{station}, il est {heure}.", "Ma Radio", 9, 5), "Ma Radio, il est 9 heures 5.");
+        assert_eq!(render_text("{station}, il est {heure}.", "", "Ma Radio", 9, 5), "Ma Radio, il est 9 heures 5.");
+        assert_eq!(render_text("{station}, il est {heure}.", "mgvoca", "Ma Radio", 9, 30), "Ma Radio, sivy ora sy sasany maraina izao.");
     }
 }

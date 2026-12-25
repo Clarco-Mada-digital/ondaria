@@ -7,12 +7,14 @@
 mod app;
 mod audio;
 mod auth;
+mod bulletin;
 mod dashboard;
 mod db;
 #[cfg(feature = "bureau")]
 mod desktop;
 mod library;
 mod links;
+mod malagasy;
 mod online;
 mod messages;
 mod models;
@@ -22,6 +24,7 @@ mod power;
 mod rds;
 mod recorder;
 mod remote;
+mod reports;
 mod rules;
 mod safety;
 mod server;
@@ -33,6 +36,7 @@ mod update;
 mod studio;
 mod tools;
 mod voice;
+mod voices;
 mod voicetrack;
 mod weather;
 
@@ -213,6 +217,11 @@ fn init_logging(dir: &std::path::Path) {
 }
 
 fn main() -> Result<()> {
+    // Calcul d'une voix dans un programme à part (voir voices.rs)
+    let mut it = std::env::args_os().skip(1);
+    if it.next().is_some_and(|a| a == "--synthese") {
+        return voices::run_child(std::path::Path::new(&it.next().context("--synthese : fichier manquant")?));
+    }
     let args = parse_args();
     let dir = data_dir(args.data.clone());
     std::fs::create_dir_all(&dir).with_context(|| format!("création de {}", dir.display()))?;
@@ -339,6 +348,8 @@ async fn start_station(
     recorder::spawn_logger(app.clone());
     telegram::spawn(app.clone());
     weather::spawn(app.clone());
+    bulletin::spawn(app.clone());
+    reports::spawn(app.clone());
     safety::spawn(app.clone());
     dashboard::spawn(app.clone());
     rds::spawn(app.clone());
