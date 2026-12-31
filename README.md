@@ -56,7 +56,7 @@ Rien de ce qui suit n'est actif d'office : chaque fonction s'active et se règle
 
 - **Enregistreur d'antenne** : un MP3 par heure, gardé N jours, réécoute et téléchargement dans le Journal.
 - **Rediffusion des directs** : action « Enregistrer l'antenne », puis source « Par date » créée en un clic.
-- **Relais d'un direct extérieur** : journal national, messe, match… depuis l'adresse d'un flux ; reprise de la programmation si le flux tombe.
+- **Relais d'un direct extérieur** : journal national, messe, match… depuis un flux radio, une chaîne YouTube ou une page Facebook, à heure fixe (automatisation) ou tout de suite (Antenne → En ligne, coller le lien). La programmation continue en attendant le direct et reprend s'il tombe.
 - **Messages des auditeurs** : formulaire public (lien + QR code) pour communiqués, annonces, dédicaces, avis de décès ; validation, lecture par l'animateur ou voix de synthèse programmée ; tarif par passage.
 - **Bulletin météo automatique** : prévisions Open-Meteo lues par la voix de synthèse chaque matin.
 - **Journal parlé automatique** : à heures fixes, l'heure, la météo et les messages acceptés des auditeurs, lus en malgache ou en français.

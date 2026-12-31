@@ -193,6 +193,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/sources/{id}/preview", get(source_preview))
         .route("/sources/{id}/refresh", post(source_refresh))
         .route("/cache/save", post(cache_save))
+        .route("/live", get(|| async { Json(json!(crate::live::status())) }).post(live_start))
+        .route("/live/{id}", delete(live_cancel))
+        .route("/live/test", post(live_test))
         .route("/online/search", get(online_search))
         .route("/online/fetch", post(online_fetch))
         .route("/online/jobs", get(|| async { Json(json!(crate::online::jobs())) }))
@@ -1394,6 +1397,55 @@ async fn online_fetch(State(app): S, me: Me, Json(r): Json<OnlineFetchReq>) -> R
     })
     .map_err(|e| ApiErr(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
     Ok(Json(json!(job)))
+}
+
+#[derive(Deserialize)]
+struct LiveReq {
+    url: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default = "live_minutes")]
+    minutes: u32,
+    /// « now » (défaut), « next » ou « queue »
+    #[serde(default)]
+    mode: String,
+}
+fn live_minutes() -> u32 {
+    60
+}
+
+/// Passer un direct à l'antenne, une fois, sans créer d'automatisation.
+async fn live_start(State(app): S, me: Me, Json(r): Json<LiveReq>) -> R {
+    need(&me, Role::Host)?;
+    let req = crate::live::Request {
+        url: r.url,
+        title: r.title.trim().to_string(),
+        origin: "Direct".into(),
+        color: String::new(),
+        minutes: r.minutes.clamp(1, 24 * 60),
+        start: match r.mode.as_str() {
+            "next" => StartMode::Soft,
+            "queue" => StartMode::Queue,
+            _ => StartMode::Hard,
+        },
+        intro: None,
+        outro: None,
+        event: None,
+    };
+    let id = crate::live::follow(app, req).map_err(|e| ApiErr(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({ "id": id })))
+}
+
+async fn live_cancel(State(app): S, me: Me, AxPath(id): AxPath<u64>) -> R {
+    need(&me, Role::Host)?;
+    crate::live::cancel(&app, id);
+    ok()
+}
+
+async fn live_test(me: Me, Json(r): Json<LiveReq>) -> R {
+    need(&me, Role::Host)?;
+    let title = blocking(move || crate::live::test(&r.url)).await.map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!({ "title": title })))
 }
 
 async fn online_files(State(app): S) -> R {

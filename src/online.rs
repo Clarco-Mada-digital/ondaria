@@ -20,6 +20,8 @@ pub struct Hit {
     pub duration: Option<f64>,
     pub url: String,
     pub thumbnail: String,
+    /// En direct : se relaie (voir live.rs), ne se télécharge pas.
+    pub live: bool,
 }
 
 pub fn dir(data_dir: &Path) -> PathBuf {
@@ -71,8 +73,8 @@ pub fn search(data_dir: &Path, q: &str, site: &str, n: u32) -> Result<Vec<Hit>> 
             .map(String::from)
             .or_else(|| e["thumbnails"].as_array().and_then(|t| t.iter().rev().find_map(|x| x["url"].as_str().map(String::from))))
             .unwrap_or_default();
-        // pas de directs ni de premières à venir : rien à télécharger
-        if matches!(e["live_status"].as_str(), Some("is_live" | "is_upcoming")) {
+        // pas de premières à venir : rien à télécharger
+        if e["live_status"] == "is_upcoming" {
             continue;
         }
         hits.push(Hit {
@@ -82,6 +84,7 @@ pub fn search(data_dir: &Path, q: &str, site: &str, n: u32) -> Result<Vec<Hit>> 
             duration: e["duration"].as_f64(),
             url,
             thumbnail,
+            live: e["live_status"] == "is_live" || e["is_live"] == true,
         });
     }
     Ok(hits)

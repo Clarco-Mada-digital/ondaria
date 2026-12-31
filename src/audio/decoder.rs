@@ -132,6 +132,8 @@ pub struct Decoder {
     produced: u64,
     start_offset: f64,
     sbuf: Option<SampleBuffer<f32>>,
+    /// Fréquence constatée au décodage.
+    src_rate: Option<u32>,
 }
 
 impl Decoder {
@@ -140,33 +142,13 @@ impl Decoder {
         Self::from_format(format, out_rate)
     }
 
-    /// Un flux Internet (relais d'un direct) : lu au fil de l'eau.
-    pub fn open_network(url: &str, out_rate: u32) -> Result<Self> {
-        // (pas de délai global : un direct dure ; seulement connexion et silence réseau)
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(std::time::Duration::from_secs(10))
-            .timeout_read(std::time::Duration::from_secs(20))
-            .build();
-        let resp = agent
-            .get(url)
-            .set("User-Agent", "Ondaria (relais)")
-            .call()
-            .map_err(|e| anyhow!("flux injoignable : {e}"))?;
-        let ctype = resp.content_type().to_ascii_lowercase();
-        let source = symphonia::core::io::ReadOnlySource::new(resp.into_reader());
-        let mss = MediaSourceStream::new(Box::new(source), Default::default());
-        let mut hint = Hint::new();
-        if ctype.contains("mpeg") || ctype.contains("mp3") {
-            hint.with_extension("mp3");
-        } else if ctype.contains("aac") {
-            hint.with_extension("aac");
-        } else if ctype.contains("ogg") {
-            hint.with_extension("ogg");
-        } else if let Some(ext) = url.split(['?', '#']).next().and_then(|u| u.rsplit('.').next()) {
-            hint.with_extension(ext);
-        }
+    /// Un flux Internet, lu au fil de l'eau. `hint` : son format (« mp3 », « aac »…).
+    pub fn from_stream(r: Box<dyn std::io::Read + Send + Sync>, hint: &str, out_rate: u32) -> Result<Self> {
+        let mss = MediaSourceStream::new(Box::new(symphonia::core::io::ReadOnlySource::new(r)), Default::default());
+        let mut h = Hint::new();
+        h.with_extension(hint);
         let probed = symphonia::default::get_probe()
-            .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+            .format(&h, mss, &FormatOptions::default(), &MetadataOptions::default())
             .map_err(|e| anyhow!("format du flux non reconnu : {e}"))?;
         Self::from_format(probed.format, out_rate)
     }
@@ -182,7 +164,7 @@ impl Decoder {
         let dec = symphonia::default::get_codecs()
             .make(&track.codec_params, &DecoderOptions::default())
             .map_err(|e| anyhow!("codec non pris en charge : {e}"))?;
-        Ok(Self {
+        let mut d = Self {
             format,
             dec,
             track_id,
@@ -194,7 +176,15 @@ impl Decoder {
             produced: 0,
             start_offset: 0.0,
             sbuf: None,
-        })
+            src_rate: None,
+        };
+        // Le premier paquet dit la vraie fréquence : l'en-tête d'un son HE-AAC
+        // en annonce le double, et il jouerait deux fois trop vite.
+        d.fill();
+        if let Some(r) = d.src_rate {
+            d.step = r as f64 / out_rate as f64;
+        }
+        Ok(d)
     }
 
     pub fn position(&self) -> f64 {
@@ -239,6 +229,7 @@ impl Decoder {
             match self.dec.decode(&packet) {
                 Ok(decoded) => {
                     let spec = *decoded.spec();
+                    self.src_rate = Some(spec.rate);
                     let ch = spec.channels.count().max(1);
                     let cap = decoded.capacity() as u64;
                     let need_new = self.sbuf.as_ref().map(|b| b.capacity() < cap as usize * ch).unwrap_or(true);
@@ -435,13 +426,14 @@ pub fn analyze(path: &Path, silence_db: f32) -> Result<Analysis> {
 /// Fichier ou flux Internet : ce que lit une platine du moteur.
 pub enum AnyDecoder {
     File(Decoder),
-    Live(LiveDecoder),
+    Live(crate::live::LiveDecoder),
 }
 
 impl AnyDecoder {
-    pub fn open(path: &str, out_rate: u32) -> Result<Self> {
+    /// `uid` : l'élément de la file, pour retrouver un direct déjà connecté.
+    pub fn open(uid: u64, path: &str, out_rate: u32) -> Result<Self> {
         if path.starts_with("http://") || path.starts_with("https://") {
-            Ok(AnyDecoder::Live(LiveDecoder::start(path.to_string(), out_rate)))
+            Ok(AnyDecoder::Live(crate::live::take(uid, path, out_rate)))
         } else {
             Ok(AnyDecoder::File(Decoder::open(Path::new(path), out_rate)?))
         }
@@ -455,7 +447,7 @@ impl AnyDecoder {
     pub fn position(&self) -> f64 {
         match self {
             AnyDecoder::File(d) => d.position(),
-            AnyDecoder::Live(d) => d.produced as f64 / d.rate as f64,
+            AnyDecoder::Live(d) => d.position(),
         }
     }
     pub fn seek(&mut self, secs: f64) -> Result<()> {
@@ -463,88 +455,5 @@ impl AnyDecoder {
             AnyDecoder::File(d) => d.seek(secs),
             AnyDecoder::Live(_) => Ok(()), // un direct ne se rembobine pas
         }
-    }
-}
-
-/// Un direct : décodé dans un fil à part, dans une réserve de quelques secondes.
-/// Le moteur ne fait qu'y puiser : une lenteur du réseau ne le bloque jamais
-/// (au pire quelques instants de silence). Coupure : jusqu'à 5 reconnexions,
-/// puis le relais se termine et la programmation reprend.
-pub struct LiveDecoder {
-    ring: std::sync::Arc<parking_lot::Mutex<std::collections::VecDeque<f32>>>,
-    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    produced: u64,
-    rate: u32,
-}
-
-impl LiveDecoder {
-    fn start(url: String, rate: u32) -> Self {
-        use std::sync::atomic::Ordering;
-        let ring = std::sync::Arc::new(parking_lot::Mutex::new(std::collections::VecDeque::with_capacity(rate as usize * 2 * 6)));
-        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (r, d, st) = (ring.clone(), done.clone(), stop.clone());
-        let _ = std::thread::Builder::new().name("ondaria-relais".into()).spawn(move || {
-            let cap = rate as usize * 2 * 8; // 8 s d'avance au plus
-            let mut failures = 0;
-            let mut buf = vec![0f32; 4096 * 2];
-            while !st.load(Ordering::Relaxed) && failures < 5 {
-                match Decoder::open_network(&url, rate) {
-                    Ok(mut dec) => {
-                        tracing::info!("relais : connecté à {url}");
-                        failures = 0;
-                        loop {
-                            if st.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            if r.lock().len() > cap {
-                                std::thread::sleep(std::time::Duration::from_millis(50));
-                                continue;
-                            }
-                            let n = dec.read(&mut buf);
-                            if n == 0 {
-                                break; // flux coupé : on se reconnecte
-                            }
-                            r.lock().extend(buf[..n * 2].iter().copied());
-                        }
-                    }
-                    Err(e) => tracing::warn!("relais {url} : {e}"),
-                }
-                failures += 1;
-                if !st.load(Ordering::Relaxed) {
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                }
-            }
-            if failures >= 5 {
-                tracing::warn!("relais {url} : abandon après plusieurs essais, la programmation reprend");
-            }
-            d.store(true, Ordering::Relaxed);
-        });
-        Self { ring, done, stop, produced: 0, rate }
-    }
-
-    fn read(&mut self, out: &mut [f32]) -> usize {
-        let want = out.len() / 2;
-        let mut r = self.ring.lock();
-        let have = (r.len() / 2).min(want);
-        for (i, s) in r.drain(..have * 2).enumerate() {
-            out[i] = s;
-        }
-        if have < want {
-            if self.done.load(std::sync::atomic::Ordering::Relaxed) && r.is_empty() {
-                self.produced += have as u64;
-                return have; // fin du relais
-            }
-            out[have * 2..want * 2].fill(0.0); // réseau lent : un instant de silence
-        }
-        self.produced += want as u64;
-        want
-    }
-}
-
-impl Drop for LiveDecoder {
-    fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }

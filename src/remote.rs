@@ -50,13 +50,23 @@ fn hm(s: &str) -> Option<NaiveTime> {
     NaiveTime::parse_from_str(s.trim(), "%H:%M").ok()
 }
 
-/// Une publication datée d'aujourd'hui est-elle déjà dans le cache ?
+/// La publication du jour est-elle déjà dans le cache ?
 pub fn has_today(app: &App, s: &Source) -> bool {
+    has_today_in(&cache_dir(&app.data_dir, s), s)
+}
+
+fn arrived_on(p: &Path) -> Option<chrono::NaiveDate> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok().map(|t| chrono::DateTime::<Local>::from(t).date_naive())
+}
+
+/// Datée d'aujourd'hui ; ou, pour une playlist parcourue (ses vidéos ont
+/// souvent des années), arrivée aujourd'hui.
+fn has_today_in(dir: &Path, s: &Source) -> bool {
     let today = Local::now().date_naive();
-    let dir = cache_dir(&app.data_dir, s);
-    crate::rules::list_files(&dir, false)
+    let walked = s.origin == SourceOrigin::Urls && s.urls.iter().any(|u| !u.trim().is_empty() && !is_direct_audio(u) && crate::links::order_for(s, u) != "recent");
+    crate::rules::list_files(dir, false)
         .iter()
-        .any(|p| crate::rules::detect_dates(&p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), &[]).contains(&today))
+        .any(|p| crate::rules::detect_dates(&crate::rules::file_name(p), &[]).contains(&today) || (walked && arrived_on(p) == Some(today)))
 }
 
 /// Celle du lien prioritaire est-elle arrivée ? (Celle d'un lien de secours ne
@@ -82,7 +92,7 @@ fn provided(dir: &Path, s: &Source, url: &str) -> bool {
         if is_direct_audio(url) {
             return true;
         }
-        let arrived = || std::fs::metadata(p).and_then(|m| m.modified()).ok().map(|t| chrono::DateTime::<Local>::from(t).date_naive());
+        let arrived = || arrived_on(p);
         let date = if recent { crate::rules::detect_dates(&crate::rules::file_name(p), &[]).into_iter().next().or_else(arrived) } else { arrived() };
         date.is_some_and(|d| d >= if recent { oldest } else { today })
     })
@@ -296,8 +306,32 @@ pub fn archive(app: &App, s: &Source) {
     }
 }
 
+/// Sources en cours de vérification : l'horloge et « Vérifier maintenant » ne
+/// doivent pas télécharger la même chose en même temps.
+static BUSY: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+
+struct Busy(String);
+impl Busy {
+    fn new(id: &str) -> Option<Self> {
+        let mut b = BUSY.lock();
+        if b.iter().any(|x| x == id) {
+            return None;
+        }
+        b.push(id.to_string());
+        Some(Self(id.to_string()))
+    }
+}
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.lock().retain(|x| *x != self.0);
+    }
+}
+
 /// Vérifie une source tout de suite et enregistre le résultat.
 pub fn refresh_now(app: &App, s: &Source) -> Result<usize, String> {
+    let Some(_busy) = Busy::new(&s.id) else {
+        return Err("vérification déjà en cours pour cette source".into());
+    };
     let r = refresh(app, s);
     if matches!(r, Ok((n, _)) if n > 0) {
         tag_source(app, s, None);
@@ -643,6 +677,32 @@ mod tests {
         assert_eq!(v[0].date.as_deref(), Some("2026-12-01"));
         assert_eq!(v[0].title, "Ep 1 & co");
         assert_eq!(file_name_from_url(&v[0].url), "a b.mp3");
+    }
+}
+
+#[cfg(test)]
+mod tests_du_jour {
+    use super::*;
+    #[test]
+    fn une_par_jour() {
+        let dir = std::env::temp_dir().join(format!("ondaria-jour-{}", crate::rules::rand_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("2019-05-02 - Vieux titre.mp3"), "x").unwrap();
+        let s = |u: &str| Source { origin: SourceOrigin::Urls, urls: vec![u.into()], one_per_day: true, ..Default::default() };
+        // une playlist parcourue : arrivé aujourd'hui = celui du jour
+        assert!(has_today_in(&dir, &s("https://www.youtube.com/playlist?list=PL1")));
+        // une chaîne : un vieil épisode n'est pas celui du jour
+        assert!(!has_today_in(&dir, &s("https://www.youtube.com/@MaChaine")));
+        std::fs::write(dir.join(format!("{} - Journal.mp3", Local::now().date_naive())), "x").unwrap();
+        assert!(has_today_in(&dir, &s("https://www.youtube.com/@MaChaine")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn une_verification_a_la_fois() {
+        let a = Busy::new("s1");
+        assert!(a.is_some() && Busy::new("s1").is_none() && Busy::new("s2").is_some());
+        drop(a);
+        assert!(Busy::new("s1").is_some());
     }
 }
 

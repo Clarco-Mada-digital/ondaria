@@ -14,6 +14,7 @@ mod db;
 mod desktop;
 mod library;
 mod links;
+mod live;
 mod malagasy;
 mod online;
 mod messages;
@@ -225,6 +226,7 @@ fn main() -> Result<()> {
     let args = parse_args();
     let dir = data_dir(args.data.clone());
     std::fs::create_dir_all(&dir).with_context(|| format!("création de {}", dir.display()))?;
+    live::init(dir.clone());
     init_logging(&dir);
 
     let mode = if !args.open_browser {

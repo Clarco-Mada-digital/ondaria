@@ -208,7 +208,7 @@ struct Deck {
 
 impl Deck {
     fn open(item: QueueItem, rate: u32) -> anyhow::Result<Self> {
-        let mut dec = AnyDecoder::open(&item.path, rate)?;
+        let mut dec = AnyDecoder::open(item.uid, &item.path, rate)?;
         if item.cue_in > 0.05 {
             let _ = dec.seek(item.cue_in);
         }

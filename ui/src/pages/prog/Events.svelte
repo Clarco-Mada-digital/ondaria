@@ -30,8 +30,24 @@
     { id: 'station_on', label: 'Mettre l’antenne en marche (ouverture)' },
     { id: 'station_off', label: 'Couper l’antenne (fermeture)' },
     { id: 'record', label: 'Enregistrer l’antenne (pour rediffuser)', feature: 'replay' },
-    { id: 'relay', label: 'Relayer un direct extérieur (flux Internet)', feature: 'relay' },
+    { id: 'relay', label: 'Relayer un direct (radio, YouTube, Facebook)', feature: 'relay' },
   ];
+  // Essai d'un direct, sans rien passer à l'antenne
+  let testing = $state(false);
+  let testResult = $state('');
+  async function testLive() {
+    testing = true;
+    testResult = '';
+    try {
+      const r = await post('/live/test', { url: sel.action.url });
+      testResult = `✓ En direct, le son arrive${r.title ? ` : ${r.title}` : ''}`;
+    } catch (e) {
+      testResult = `⚠ ${e.message}`;
+    } finally {
+      testing = false;
+    }
+  }
+
   const STARTS = [
     { id: 'hard', label: 'À l’heure pile', hint: 'fondu sur ce qui joue' },
     { id: 'soft', label: 'Après le titre en cours', hint: 'aucune coupure' },
@@ -51,6 +67,7 @@
   }
   function select(e) {
     sel = clone(e);
+    testResult = '';
     if (sel.action.type === 'station_off' && sel.action.shutdown === undefined) sel.action.shutdown = false;
     if (sel.action.type === 'source' && !sel.action.rerun_days) sel.action.rerun_days = 0;
     perDay = !!sel.day_times && Object.keys(sel.day_times).length > 0;
@@ -275,11 +292,12 @@
           <input type="number" min="1" max="50" bind:value={sel.action.count} style="width:80px" oninput={() => (dirty = true)} /> titre(s)
         </div>
       {:else if sel.action.type === 'relay'}
-        <label class="field"><span>Adresse du flux à relayer</span>
-          <input class="mono small" bind:value={sel.action.url} oninput={() => (dirty = true)} placeholder="https://… (adresse MP3, AAC ou Ogg du direct)" /></label>
+        <label class="field"><span>Adresse du direct</span>
+          <input class="mono small" bind:value={sel.action.url} oninput={() => (dirty = true)} placeholder="https://… (flux radio, chaîne YouTube, page Facebook)" /></label>
+        <div class="row"><button class="small" onclick={testLive} disabled={testing || !sel.action.url}><Icon name="stream" size={13} /> {testing ? 'Essai en cours…' : 'Tester maintenant'}</button><small class="muted grow">{testResult}</small></div>
         <label class="field"><span>Durée : {sel.action.minutes} min</span>
           <input type="range" min="5" max="240" step="5" bind:value={sel.action.minutes} oninput={() => (dirty = true)} /></label>
-        <small class="muted">Le direct passe à l’antenne comme une émission. Si le flux tombe, Ondaria se reconnecte plusieurs fois, puis reprend la programmation : pas de blanc qui dure.</small>
+        <small class="muted">Flux radio (MP3, AAC, Ogg, HLS), vidéo, chaîne YouTube ou page Facebook : avec une chaîne ou une page, Ondaria trouve le direct du moment. Il entre à l’antenne dès que le son arrive ; en retard ou coupé, la programmation continue et il revient tout seul, jusqu’à la fin de la durée. ⚠ Seulement des directs publics que vous avez le droit de rediffuser.</small>
       {:else if sel.action.type === 'record'}
         <label class="field"><span>Durée : {sel.action.minutes} min</span>
           <input type="range" min="5" max="300" step="5" bind:value={sel.action.minutes} oninput={() => (dirty = true)} /></label>

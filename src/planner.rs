@@ -307,27 +307,23 @@ impl Planner {
                 return;
             }
             EventAction::Relay { url, minutes } => {
-                // Un flux Internet joué comme une émission ; s'il tombe, la programmation reprend.
-                let secs = (*minutes).max(1) as f64 * 60.0;
-                items.push(QueueItem {
-                    uid: next_uid(),
-                    track_id: None,
-                    path: url.trim().to_string(),
+                // Il n'entre à l'antenne que lorsque le son arrive (voir live.rs).
+                let jingle = |p: &str| if p.is_empty() { None } else { item_from_path(&self.app, p, ItemKind::Jingle, &origin, s) };
+                let req = crate::live::Request {
+                    url: url.trim().to_string(),
                     title: ev.name.clone(),
-                    artist: "Relais en direct".into(),
-                    kind: ItemKind::Show,
-                    duration: secs,
-                    cue_in: 0.0,
-                    cue_out: secs,
-                    mix_point: 0.0,
-                    gain_db: 0.0,
                     origin: origin.clone(),
-                    campaign_id: None,
                     color: ev.color.clone(),
-                    no_crossfade: true,
-                    eta: 0,
-                    estimated: false,
-                });
+                    minutes: *minutes,
+                    start: ev.start.clone(),
+                    intro: jingle(&ev.intro),
+                    outro: jingle(&ev.outro),
+                    event: Some(ev.id.clone()),
+                };
+                if let Err(e) = crate::live::follow(self.app.clone(), req) {
+                    self.app.alert(format!("⚠️ « {} » : {e:#}", ev.name), s.alerts.on_missing_show);
+                }
+                return;
             }
             EventAction::Record { minutes, folder } => {
                 if let Err(e) = crate::recorder::record(&self.app, &ev.name, *minutes, folder) {

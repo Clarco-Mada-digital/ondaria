@@ -7,7 +7,7 @@
   import Icon from './Icon.svelte';
   import FilePicker from './FilePicker.svelte';
   import Dropdown from './Dropdown.svelte';
-  import { get, post, act, toast, docs } from '../lib/api.svelte.js';
+  import { get, post, del, act, toast, docs } from '../lib/api.svelte.js';
   import { fmtDur, fmtBytes, onRadioComputer, saveDir, basename } from '../lib/util.js';
 
   let { ondragitem } = $props();
@@ -23,6 +23,21 @@
   let saving = $state(null); // liste de chemins à copier
   let folders = $state([]);
   let timer;
+
+  // Direct (radio, YouTube, Facebook) : passe à l'antenne une fois, sans
+  // téléchargement ni automatisation à créer.
+  let lives = $state([]);
+  let minutes = $state(60);
+  const isLink = $derived(/^https?:\/\/\S+$/.test(q.trim()));
+  const LIVE_TEXT = { connecting: 'connexion…', on_air: 'à l’antenne', waiting: 'en attente' };
+  async function goLive(url, title = '') {
+    await act(() => post('/live', { url, title, minutes }), 'Connexion au direct : il passe à l’antenne dès que le son arrive');
+    loadJobs();
+  }
+  async function stopLive(l) {
+    await act(() => del(`/live/${l.id}`));
+    loadJobs();
+  }
 
   const fmtDate = (s) => (s ? `${s.slice(8, 10)}/${s.slice(5, 7)} ${s.slice(11, 16)}` : '');
   const active = $derived(jobs.filter((j) => j.state === 'downloading'));
@@ -42,10 +57,10 @@
   }
   async function loadJobs() {
     const before = active.length;
-    jobs = await get('/online/jobs').catch(() => jobs);
+    [jobs, lives] = await Promise.all([get('/online/jobs').catch(() => jobs), get('/live').catch(() => lives)]);
     if (before && !active.length) loadFiles();
     clearTimeout(timer);
-    timer = setTimeout(loadJobs, active.length ? 1500 : 6000);
+    timer = setTimeout(loadJobs, active.length || lives.some((l) => l.state === 'connecting') ? 1500 : 6000);
   }
   async function loadFiles() {
     cached = await get('/online/files').catch(() => cached);
@@ -97,6 +112,20 @@
     <button class:on={tab === 'files'} onclick={() => { tab = 'files'; loadFiles(); }}><Icon name="download" size={14} /> Téléchargés{#if cached?.files?.length}&nbsp;<span class="muted">({cached.files.length})</span>{/if}</button>
   </div>
 
+  {#if lives.length}
+    <div class="jobs">
+      {#each lives as l (l.id)}
+        <div class="row small">
+          <Icon name="stream" size={13} />
+          <div class="grow" style="min-width:0">
+            <div class="ellipsis" title={l.url}><b>{l.title}</b></div>
+            <div class="tiny muted">{LIVE_TEXT[l.state]} · jusqu’à {l.until.slice(11, 16)}{l.message && l.state === 'waiting' ? ` · ${l.message}` : ''}</div>
+          </div>
+          <button class="small icon ghost danger" onclick={() => stopLive(l)} title={l.state === 'on_air' ? 'Arrêter ce direct et reprendre la programmation' : 'Ne plus attendre ce direct'}><Icon name="x" size={13} /></button>
+        </div>
+      {/each}
+    </div>
+  {/if}
   {#if active.length}
     <div class="jobs">
       {#each active as j (j.id)}<div class="row small"><Icon name="refresh" size={13} /><span class="grow ellipsis">{j.title || j.url}</span><span class="muted tiny">téléchargement…</span></div>{/each}
@@ -112,19 +141,33 @@
         <option value="youtube">YouTube</option>
         <option value="soundcloud">SoundCloud</option>
       </select>
-      <input class="grow" style="min-width:0" bind:value={q} placeholder="Titre, artiste… ou un lien" />
+      <input class="grow" style="min-width:0" bind:value={q} placeholder="Titre, artiste… ou un lien (vidéo, direct)" />
       <button class="primary" disabled={searching || !q.trim()} title="Chercher"><Icon name={searching ? 'refresh' : 'search'} size={14} /></button>
     </form>
+    {#if isLink || hits.some((h) => h.live)}
+      <div class="jobs">
+        <div class="row small wrap">
+          <span class="grow">Direct</span>
+          <select bind:value={minutes} title="Durée maximale à l’antenne">
+            {#each [[15, '15 min'], [30, '30 min'], [60, '1 h'], [120, '2 h'], [180, '3 h'], [360, '6 h']] as [m, l]}<option value={m}>{l}</option>{/each}
+          </select>
+          {#if isLink}<button class="small primary" onclick={() => goLive(q.trim())} title="Une seule fois, sans créer d’automatisation"><Icon name="stream" size={13} /> Passer en direct maintenant</button>{/if}
+        </div>
+        <span class="tiny muted">Il entre à l’antenne dès que le son arrive, puis la programmation reprend. Pour une vidéo déjà publiée, utilisez plutôt la recherche.</span>
+      </div>
+    {/if}
     <div class="results">
       {#each hits as h (h.id)}
         {@const j = jobFor(h.url)}
-        <div class="hit" role="listitem" onpointerdown={(e) => grab(e, { kind: 'hit', hit: h })} title="Glissez dans la file pour le placer où vous voulez">
+        <div class="hit" role="listitem" onpointerdown={(e) => !h.live && grab(e, { kind: 'hit', hit: h })} title="Glissez dans la file pour le placer où vous voulez">
           {#if h.thumbnail}<img src={h.thumbnail} alt="" loading="lazy" referrerpolicy="no-referrer" draggable="false" />{:else}<span class="thumb"><Icon name="music" /></span>{/if}
           <div class="grow" style="min-width:0">
             <div class="ellipsis" title={h.title}><b>{h.title}</b></div>
             <div class="tiny muted ellipsis">{h.uploader}{h.duration ? ' · ' + fmtDur(h.duration) : ''}</div>
           </div>
-          {#if j?.state === 'downloading'}
+          {#if h.live}
+            <button class="small" onclick={() => goLive(h.url, h.title)} title="Passer ce direct à l’antenne maintenant, une seule fois"><Icon name="stream" size={13} /> En direct</button>
+          {:else if j?.state === 'downloading'}
             <span class="chip">…</span>
           {:else if j?.state === 'done'}
             <span class="chip ok"><Icon name="check" size={12} /></span>
